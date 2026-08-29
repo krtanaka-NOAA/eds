@@ -9,6 +9,8 @@
 #' @param unit Character vector specifying the unit (e.g., island name) for each point.
 #' @param time Vector of dates corresponding to each data point.
 #' @param buffer Numeric value specifying the buffer distance for spatial operations. Default is 0.25.
+#' @param parameter_file Optional path to an `eds_parameters.csv` file. If omitted, searches output directory, working directory, or Desktop.
+#' @param output_dir Optional output directory for generated files. Defaults to an "eds_output" folder on the Desktop if not specified.
 #'
 #' @return The function writes merged netCDF files and saves extracted climatological
 #' and time-series data to specified directories. It returns `NULL` invisibly.
@@ -285,7 +287,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   select = dplyr::select
 
   if (is.null(output_dir)) {
-    output_dir <- file.path(getwd(), "eds_output")
+    output_dir <- file.path("~", "Desktop", "eds_output")
   }
   output_dir <- normalizePath(output_dir, winslash = "/", mustWork = FALSE)
   if (!dir.exists(output_dir)) {

@@ -70,7 +70,7 @@ run_eds(lon = df$lon,
 
 ## Outputs
 
-`run_eds()` writes its outputs to `output_dir` (default: `eds_output` in the current working directory):
+`run_eds()` writes its outputs to `output_dir` (default: `eds_output` folder on the Desktop if not specified):
 
 - `eds_parameters.csv`: a copy of the parameter configuration used for the run.
 - `eds_clim.RData`: extracted climatology data.

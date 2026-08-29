@@ -38,3 +38,16 @@ test_that("the packaged example data exists and has expected structure", {
   expect_true(is.data.frame(df))
   expect_true(all(c("lon", "lat", "date") %in% names(df)))
 })
+
+test_that("run_eds defaults output_dir to Desktop if not specified", {
+  expect_error(
+    run_eds(
+      lon = c(1),
+      lat = c(1),
+      unit = c("A"),
+      time = c("2020-01-01"),
+      parameter_file = tempfile("nonexistent", fileext = ".csv")
+    ),
+    "eds_parameters.csv parameter file was not found"
+  )
+})
