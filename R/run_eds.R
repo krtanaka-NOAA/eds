@@ -22,14 +22,12 @@
 #' @importFrom utils head install.packages read.csv tail
 #'
 #' @export
-run_eds = function(lon, lat, unit, time, buffer = 0.25) {
+run_eds = function(lon, lat, unit, time, buffer = 0.25,
+                  parameter_file = NULL, output_dir = NULL) {
 
   length_no_na = function(x){return(length(x[!is.na(x)]))}
 
   expanding_extract = function(r, SpDF, Dists = c(0, 500, 1000)){
-
-    require(raster)
-    require(spatial)
 
     OutDF = data.frame(values = rep(NA, nrow(SpDF)),
                        Dist = rep(NA, nrow(SpDF)),
@@ -82,19 +80,16 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
 
   merge_times_nc = function(filename1, filename2, variable_name, outfilename){
 
-    file1  <- nc_open(filename1)
-    file2  <- nc_open(filename2)
-
-    #Get Dimensions for output
-    f1Dims = NcReadDims(file1)
+    file1  <- ncdf4::nc_open(filename1)
+    file2  <- ncdf4::nc_open(filename2)
 
     # Just for one variable for now
-    mat1 = ncvar_get(file1, variable_name)
-    mat2 = ncvar_get(file2, variable_name)
+    mat1 = ncdf4::ncvar_get(file1, variable_name)
+    mat2 = ncdf4::ncvar_get(file2, variable_name)
 
     #Check for Temporal Overlap, remove any overlapping times from mat2
-    t1 = ncvar_get(file1, "time")
-    t2 = ncvar_get(file2, "time")
+    t1 = ncdf4::ncvar_get(file1, "time")
+    t2 = ncdf4::ncvar_get(file2, "time")
 
     tINT = intersect(t1, t2)
 
@@ -103,36 +98,36 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
       mat2 = mat2[, , -tINTi]
     }
 
-    dat_new = abind(mat1, mat2, along = 3)
+    dat_new = abind::abind(mat1, mat2, along = 3)
 
-    eval(parse(text = paste0("var = file1$var[variable_name]$", variable_name)))
+    var <- file1$var[[variable_name]]
 
     #Get dimensions - Keep in Same Orientation as first input file
     DEC_LON=file1$dim$longitude$vals[1]>file1$dim$longitude$vals[2]
-    Dx = ncdim_def("longitude", "degrees_east", sort(unique(c(file1$dim$longitude$vals, file2$dim$longitude$vals)), decreasing = DEC_LON))
+    Dx = ncdf4::ncdim_def("longitude", "degrees_east", sort(unique(c(file1$dim$longitude$vals, file2$dim$longitude$vals)), decreasing = DEC_LON))
 
     DEC_LAT=file1$dim$latitude$vals[1]>file1$dim$latitude$vals[2]
-    Dy = ncdim_def("latitude", "degrees_north", sort(unique(c(file1$dim$latitude$vals, file2$dim$latitude$vals)), decreasing = DEC_LAT))
+    Dy = ncdf4::ncdim_def("latitude", "degrees_north", sort(unique(c(file1$dim$latitude$vals, file2$dim$latitude$vals)), decreasing = DEC_LAT))
 
     DEC_T=file1$dim$time$vals[1]>file1$dim$time$vals[2]
     if (is.na(DEC_T) == T) DEC_T = FALSE
-    Dt = ncdim_def("time", "seconds since 1970-01-01T00:00:00Z", sort(unique(c(file1$dim$time$vals, file2$dim$time$vals)), decreasing = DEC_T))
+    Dt = ncdf4::ncdim_def("time", "seconds since 1970-01-01T00:00:00Z", sort(unique(c(file1$dim$time$vals, file2$dim$time$vals)), decreasing = DEC_T))
 
-    file_new  <- nc_create(
+    file_new  <- ncdf4::nc_create(
       filename = outfilename,
-      vars = ncvar_def(
+      vars = ncdf4::ncvar_def(
         name = variable_name,
         units = var$units,
         dim = list(Dx, Dy, Dt)))
 
-    ncvar_put(
+    ncdf4::ncvar_put(
       nc = file_new,
       varid = variable_name,
       vals = dat_new)
 
-    nc_close(file1)
-    nc_close(file2)
-    nc_close(file_new)
+    ncdf4::nc_close(file1)
+    ncdf4::nc_close(file2)
+    ncdf4::nc_close(file_new)
   }
 
   merge_times_nc_list = function(infilenamelist, variable_name, outfilename){
@@ -180,10 +175,10 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
     DataISL = rep("NONE_ASSIGNED", npts)
 
     for(i in 1:nbox){
-      InMat[,i] = point.in.polygon(pts.x,
-                                   pts.y,
-                                   bb[i,c("x_min","x_max","x_max","x_min")],
-                                   bb[i,c("y_min","y_min","y_max","y_max")])
+      InMat[,i] = sp::point.in.polygon(pts.x,
+                                      pts.y,
+                                      bb[i,c("x_min","x_max","x_max","x_min")],
+                                      bb[i,c("y_min","y_min","y_max","y_max")])
       DataISL[which(InMat[,i] >= 1)] = as.vector(bb$unit[i])
     }
 
@@ -255,82 +250,113 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
 
   options(warn = -1)
 
-  if (!is.numeric(lon) || !is.numeric(lat) || !is.character(unit)) stop("Invalid input parameters. lon and lat should be numeric, unit should be character.")
-
-  ### download ERDDAP ###
-  # PLYR BEFORE DPLYR to prevent masking errors
-  packages_to_load <- c("rerddap", "readr", "zoo", "ncdf4", "RNetCDF", "easyNCDF", "raster", "lubridate", "abind", "acss", "plyr", "dplyr", "doParallel", "foreach", "spatial", "data.table", "splitstackshape")
-
-  install_and_load_package <- function(package_name) {
-    if (!requireNamespace(package_name, quietly = TRUE)) {
-      install.packages(package_name, dependencies = TRUE)
-    }
-    library(package_name, character.only = TRUE)
+  if (!is.numeric(lon) || !is.numeric(lat)) {
+    stop("Invalid input parameters: lon and lat must be numeric vectors.")
   }
 
-  invisible(sapply(packages_to_load, install_and_load_package))
+  if (length(lon) != length(lat) || length(lon) != length(unit) || length(lon) != length(time)) {
+    stop("lon, lat, unit, and time must all have the same length.")
+  }
 
-  if ("package:reshape2" %in% search()) {
-    unloadNamespace("reshape2")
-    install_and_load_package("reshape2")
+  if (!is.character(unit) && !is.factor(unit)) {
+    stop("Invalid input parameters: unit must be a character or factor vector.")
+  }
+
+  unit <- as.character(unit)
+  if (!is.numeric(buffer) || length(buffer) != 1 || is.na(buffer) || buffer < 0) {
+    stop("buffer must be a single non-negative numeric value.")
+  }
+
+  required_packages <- c(
+    "rerddap", "readr", "ncdf4", "raster", "lubridate", "abind", "plyr",
+    "dplyr", "doParallel", "foreach", "sp", "magrittr", "tidyselect"
+  )
+
+  missing_packages <- required_packages[!vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)]
+  if (length(missing_packages) > 0) {
+    stop(
+      "Missing required package(s): ",
+      paste(missing_packages, collapse = ", "),
+      ". Install them before running run_eds().",
+      call. = FALSE
+    )
   }
 
   select = dplyr::select
 
-  cache_setup(temp_dir = T)
-  cache_delete_all()
-  closeAllConnections()
-
-  if(.Platform$OS.type == "unix") {
-    eds_path <- file.path("~/Desktop/eds/")
-    source_path <- file.path("~/Desktop", "eds_parameters.csv")
-    destination_path <- file.path("~/Desktop/eds", "eds_parameters.csv")
-  } else {
-    eds_path <- paste0("C:/Users/", Sys.info()[7], "/Desktop/eds/")
-    source_path <- paste0("C:/Users/", Sys.info()[7], "/Desktop/", "eds_parameters.csv")
-    destination_path <- paste0("C:/Users/", Sys.info()[7], "/Desktop/eds/", "eds_parameters.csv")
+  if (is.null(output_dir)) {
+    output_dir <- file.path(getwd(), "eds_output")
+  }
+  output_dir <- normalizePath(output_dir, winslash = "/", mustWork = FALSE)
+  if (!dir.exists(output_dir)) {
+    dir.create(output_dir, recursive = TRUE)
   }
 
-  if (!dir.exists(eds_path)) dir.create(eds_path, recursive = T)
-  if (!file.exists(source_path)) stop("The file eds_parameters.csv does not exist on your desktop.")
+  if (is.null(parameter_file)) {
+    candidate_files <- c(
+      file.path(output_dir, "eds_parameters.csv"),
+      file.path(getwd(), "eds_parameters.csv"),
+      file.path("~", "Desktop", "eds_parameters.csv")
+    )
+    parameter_file <- candidate_files[file.exists(candidate_files)][1]
+  }
 
-  file.copy(from = source_path, to = destination_path, overwrite = TRUE)
+  if (is.null(parameter_file) || !file.exists(parameter_file)) {
+    stop(
+      "The eds_parameters.csv parameter file was not found. Provide parameter_file = 'path/to/eds_parameters.csv' or create one in the working directory or output directory.",
+      call. = FALSE
+    )
+  }
 
-  ParamDF <- read_csv(file.path(paste0(eds_path, "/eds_parameters.csv")), show_col_types = FALSE) %>% dplyr::filter(Download == "YES")
-  uP <- ParamDF %>% dplyr::pull(Dataset) %>% unique()
+  parameter_file <- normalizePath(parameter_file, winslash = "/", mustWork = TRUE)
+  destination_path <- file.path(output_dir, "eds_parameters.csv")
+  file.copy(from = parameter_file, to = destination_path, overwrite = TRUE)
+  eds_path <- output_dir
+
+  ParamDF <- readr::read_csv(destination_path, show_col_types = FALSE)
+  ParamDF <- eds_validate_parameters(ParamDF)
+
+  uP <- unique(ParamDF$Dataset)
 
   df <- as.data.frame(list(lon = lon, lat = lat, unit = unit, date_r = time))
-  df <- df %>% dplyr::filter(!is.na(lon) & !is.na(lat) & !is.na(date_r))
+  df <- df[!is.na(df$lon) & !is.na(df$lat) & !is.na(df$date_r), , drop = FALSE]
 
-  df$unit = gsub(" ", "_", unit)
+  df$unit <- gsub(" ", "_", as.character(df$unit))
 
-  # Explicit DPLYR calls to prevent PLYR overlap
-  boxes <- df %>%
-    dplyr::group_by(unit) %>%
-    dplyr::summarise(x_min = min(lon) - buffer,
-                     x_max = max(lon) + buffer,
-                     y_min = min(lat) - buffer,
-                     y_max = max(lat) + buffer, .groups = 'drop') %>%
-    dplyr::mutate(dplyr::across(c(x_max, x_min, y_max, y_min), round, digits = 2))
+  boxes <- stats::aggregate(
+    cbind(lon, lat) ~ unit,
+    data = df,
+    FUN = function(x) x
+  )
+  boxes <- data.frame(
+    unit = unique(df$unit),
+    x_min = vapply(unique(df$unit), function(u) min(df$lon[df$unit == u]) - buffer, numeric(1)),
+    x_max = vapply(unique(df$unit), function(u) max(df$lon[df$unit == u]) + buffer, numeric(1)),
+    y_min = vapply(unique(df$unit), function(u) min(df$lat[df$unit == u]) - buffer, numeric(1)),
+    y_max = vapply(unique(df$unit), function(u) max(df$lat[df$unit == u]) + buffer, numeric(1)),
+    stringsAsFactors = FALSE
+  )
+  boxes$x_min <- round(boxes$x_min, 2)
+  boxes$x_max <- round(boxes$x_max, 2)
+  boxes$y_min <- round(boxes$y_min, 2)
+  boxes$y_max <- round(boxes$y_max, 2)
 
-  df_frame <- df %>%
-    dplyr::select(unit) %>%
-    dplyr::distinct()
+  df_frame <- data.frame(unit = unique(df$unit), stringsAsFactors = FALSE)
+  bbox <- merge(boxes, df_frame, by = "unit", all = TRUE)
+  bbox$unit <- gsub(" ", "_", bbox$unit)
 
-  bbox <- dplyr::left_join(boxes, df_frame, by = "unit") %>% dplyr::mutate(unit = gsub(" ", "_", unit))
-
-  uI <- dplyr::distinct(bbox, unit)$unit
+  uI <- unique(bbox$unit)
 
   ### download ERDDAP netCDF files ###
   cat("\nEDS is currently downloading netCDF files...\n")
 
   for (iP in 1:length(uP)){
 
-    thisp = subset(ParamDF, Dataset == uP[iP])
+    thisp <- ParamDF[ParamDF$Dataset == uP[iP], , drop = FALSE]
     cat(paste0("Downloading ", thisp$Dataset, "\n"))
 
     thisinfo <- tryCatch({
-      info(datasetid = thisp$Dataset_ID, url = thisp$URL)
+      rerddap::info(datasetid = thisp$Dataset_ID, url = thisp$URL)
     }, error = function(e) {
       cat("An error occurred: ", conditionMessage(e), "\n")
       cat("Unable to find the ERDDAP data by its ID...\n")
@@ -361,12 +387,12 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
         next
       }
 
-      num_cores <- max(1, detectCores()/2)
-      registerDoParallel(cores = num_cores)
+      num_cores <- max(1, parallel::detectCores()/2)
+      doParallel::registerDoParallel(cores = num_cores)
 
       indices <- 1:length(uI)
 
-      foreach(ii = indices, .packages = c("rerddap")) %dopar% {
+      foreach::foreach(ii = indices, .packages = c("rerddap")) %dopar% {
 
         this_unit <- subset(bbox, unit == uI[ii])
 
@@ -385,14 +411,14 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
 
         if (!file.exists(targetfilename)) {
           tryCatch({
-            thisIP <- griddap(
+            thisIP <- rerddap::griddap(
               datasetx  = thisp$Dataset_ID,
               url       = thisp$URL,
               fields    = thisp$Fields,
               longitude = thislong_vec,
               latitude  = thislat_vec,  # FIXED
               fmt       = "nc",
-              store     = disk(path = pib_path)
+              store     = rerddap::disk(path = pib_path)
             )
             file.rename(thisIP$summary$filename, targetfilename)
             cat(paste0("Spatial unit ", this_unit$unit, " written to disk. ", ii, " of ", length(uI), "\n"))
@@ -463,14 +489,14 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
         cat(paste0("Processing unit ", this_unit$unit, " (", ii, " of ", length(uI), ")... "))
 
         testIP <- tryCatch({
-          griddap(
+          rerddap::griddap(
             datasetx  = thisp$Dataset_ID,
             url       = thisp$URL,
             fields    = trimws(thisp$Fields),
             time      = c('last', 'last'),
             longitude = thislong_vec,
             latitude  = thislat_vec, # FIXED
-            store     = memory()
+            store     = rerddap::memory()
           )
         }, error = function(e) {
           cat(paste0("\nGRIDDAP ERROR: ", e$message, "\n"))
@@ -492,22 +518,17 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
         if (thisp$Frequency == "Daily") timestep = 1
         if (thisp$Frequency == "1hour") timestep = round(1/6, 2)
 
-        ts_start = NCG %>%
-          dplyr::filter(attribute_name == "time_coverage_start") %>%
-          dplyr::select(value) %>%
-          dplyr::mutate(value = substring(value, 1, 10)) %>%
-          lubridate::parse_date_time(orders = c("ymd", "mdy", "dmy"), tz = "UTC")
-
+        ts_start_df <- NCG[NCG$attribute_name == "time_coverage_start", c("value"), drop = FALSE]
+        ts_start_df$value <- substring(ts_start_df$value, 1, 10)
+        ts_start <- lubridate::parse_date_time(ts_start_df$value, orders = c("ymd", "mdy", "dmy"), tz = "UTC")
         ts_start <- ts_start + lubridate::days(1)
 
-        ts_end = NCG %>%
-          dplyr::filter(attribute_name == "time_coverage_end") %>%
-          dplyr::select(value) %>%
-          dplyr::mutate(value = substring(value, 1, 10)) %>%
-          lubridate::parse_date_time(orders = c("ymd", "mdy", "dmy"), tz = "UTC")
+        ts_end_df <- NCG[NCG$attribute_name == "time_coverage_end", c("value"), drop = FALSE]
+        ts_end_df$value <- substring(ts_end_df$value, 1, 10)
+        ts_end <- lubridate::parse_date_time(ts_end_df$value, orders = c("ymd", "mdy", "dmy"), tz = "UTC")
 
         ts_end <- format(as.Date(ts_end) - lubridate::days(as.numeric(format(ts_end, "%d"))), "%Y-%m-%d UTC")
-        ts_end = ts_end %>% lubridate::parse_date_time(orders = c("ymd", "mdy", "dmy"), tz = "UTC")
+        ts_end <- lubridate::parse_date_time(ts_end, orders = c("ymd", "mdy", "dmy"), tz = "UTC")
 
         total_timesteps = round((ts_end - ts_start)/timestep, 0) %>% as.numeric()
 
@@ -521,24 +542,25 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
 
         block_step <- (ts_end - ts_start) / Nblocks
 
-        num_cores <- min(Nblocks, max(1, detectCores()/2))
-        registerDoParallel(cores = num_cores)
+        num_cores <- min(Nblocks, max(1, parallel::detectCores()/2))
+        doParallel::registerDoParallel(cores = num_cores)
 
         indices <- 1:Nblocks
+        blockI <- 0L
 
         # Parallel block execution
-        foreach(blockI = indices, .packages = c("lubridate", "rerddap")) %dopar% {
+        foreach::foreach(blockI = indices, .packages = c("lubridate", "rerddap")) %dopar% {
 
-          this_start = floor_date(ts_start + (blockI-1) * block_step, unit = "day")
-          if (blockI > 1) this_start = this_start + days(1)
+          this_start = lubridate::floor_date(ts_start + (blockI-1) * block_step, unit = "day")
+          if (blockI > 1) this_start = this_start + lubridate::days(1)
 
-          this_end = floor_date(ts_start + ((blockI) * block_step) - timestep, unit = "day")
+          this_end = lubridate::floor_date(ts_start + ((blockI) * block_step) - timestep, unit = "day")
           if (this_end > ts_end | blockI == Nblocks) this_end = ts_end
 
           targetfilename = file.path(pib_path, paste0(this_unit$unit, "_", thisp$Dataset, "_", this_start, "_", this_end, ".nc"))
 
-          this_start_val = as.character(floor_date(ts_start + (blockI-1) * block_step, unit = "day"))
-          this_end_val   = as.character(floor_date(ts_start + ((blockI) * block_step) - timestep, unit = "day"))
+          this_start_val = as.character(lubridate::floor_date(ts_start + (blockI-1) * block_step, unit = "day"))
+          this_end_val   = as.character(lubridate::floor_date(ts_start + ((blockI) * block_step) - timestep, unit = "day"))
 
           if (!file.exists(targetfilename)) {
 
@@ -547,7 +569,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
 
             while(continue_loop && retry_count < 3) {
               tryCatch({
-                thisIP = griddap(
+                thisIP = rerddap::griddap(
                   datasetx  = thisp$Dataset_ID,
                   url       = thisp$URL,
                   fields    = c(thisp$Fields),
@@ -555,7 +577,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
                   longitude = thislong_vec, # FIXED
                   latitude  = thislat_vec,  # FIXED
                   fmt       = "nc",
-                  store     = disk(path = pib_path),
+                  store     = rerddap::disk(path = pib_path),
                   read      = TRUE
                 )
                 continue_loop = FALSE
@@ -569,14 +591,14 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
           }
         }
 
-        stopImplicitCluster()
+        doParallel::stopImplicitCluster()
 
         cat(paste0("Completed ", thisp$Dataset, ". Check: ", Nblocks, " blocks present for ", this_unit$unit, ". ", ii, " of ", length(uI), " units.\n"))
 
         pi_path = file.path(paramoutpath, "Unit_Level_Data")
         if (!dir.exists(pi_path)) dir.create(pi_path)
 
-        outfile = file.path(pi_path, paste0(this_unit$unit, "_", thisp$Dataset, "_", floor_date(ts_start, unit = "day"), "_", floor_date(ts_end, unit = "day"), ".nc"))
+        outfile = file.path(pi_path, paste0(this_unit$unit, "_", thisp$Dataset, "_", lubridate::floor_date(ts_start, unit = "day"), "_", lubridate::floor_date(ts_end, unit = "day"), ".nc"))
 
         if(!file.exists(outfile)){
           AllBlock = list.files(pib_path, full.names = T, pattern = this_unit$unit)
@@ -598,12 +620,13 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
   df_sp = df[,c("lon", "lat", "unit")]
   df_sp$lon = ifelse(df_sp$lon < 0, df_sp$lon + 360, df_sp$lon)
   df_sp = df_sp[complete.cases(df_sp[,c("lon", "lat")]), ]
-  coordinates(df_sp) = ~lon + lat
+  sp::coordinates(df_sp) <- ~lon + lat
 
   rasterlist = list.files(eds_path, recursive = T, pattern = "_all_units.nc", full.names = T)
 
-  ParamDF <- read_csv(file.path(eds_path, "eds_parameters.csv"), show_col_types = FALSE) %>% dplyr::filter(Download == "YES")
-  uP <- ParamDF %>% dplyr::filter(Frequency == "Climatology") %>% dplyr::pull(Dataset) %>% unique()
+  ParamDF <- readr::read_csv(file.path(eds_path, "eds_parameters.csv"), show_col_types = FALSE)
+  ParamDF <- ParamDF[ParamDF$Download == "YES", , drop = FALSE]
+  uP <- unique(ParamDF$Dataset[ParamDF$Frequency == "Climatology"])
 
   rasterlist <- rasterlist[grep(paste(uP, collapse = "|"), rasterlist)]
   shift = raster::shift
@@ -628,14 +651,14 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
     cat(paste0("Step ", raster_i, " of ", length(rasterlist), ": ", rasname, "\n"))
 
     this_Ex = expanding_extract(this_r, df_sp, Dists = seq(0, 100, 5))
-    eval(parse(text = paste0("df_sp$", rasname, " = this_Ex$values")))
+    df_sp[[rasname]] <- this_Ex$values
     cat(paste0("Step ", raster_i, " of ", length(rasterlist), ": Extraction Complete.\n"))
 
   }
 
   df_clim = as.data.frame(df_sp)
   df_clim$lon = ifelse(df_clim$lon > 180, df_clim$lon - 360, df_clim$lon)
-  df_clim = df_clim %>% dplyr::mutate_all(~ifelse(is.nan(.), NA, .))
+  df_clim = dplyr::mutate_all(df_clim, ~ifelse(is.nan(.), NA, .))
 
   ### extract timeseries ###
   cat("\nEDS is currently extracting timeseries data...\n")
@@ -645,21 +668,23 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
   paramdir = eds_path
   parameters = list.files(path = paramdir, full.names = F)
 
-  Parameter_Table = read.csv(file.path(eds_path, "eds_parameters.csv")) %>% dplyr::filter(Download == "YES" & Frequency != "Climatology")
+  Parameter_Table = utils::read.csv(file.path(eds_path, "eds_parameters.csv"))
+  Parameter_Table = Parameter_Table[Parameter_Table$Download == "YES" & Parameter_Table$Frequency != "Climatology", , drop = FALSE]
   parameters = unique(Parameter_Table$Dataset)
 
   PT = points_in_polys(df$lon, df$lat, bbox)
-  df$DATA_UNIT = df$unit
+  df[["DATA_UNIT"]] = df[["unit"]]
 
-  cat(paste("Dropping", length(which(df$DATA_UNIT == "NONE_ASSIGNED")),
+  cat(paste("Dropping", length(which(df[["DATA_UNIT"]] == "NONE_ASSIGNED")),
             "points out of", nrow(df),
             "entered points due to being outside of the geographic scope.\n"))
 
-  df = subset(df, DATA_UNIT != "NONE_ASSIGNED")
+  df = subset(df, df[["DATA_UNIT"]] != "NONE_ASSIGNED")
   df = df[!(is.na(df$lat) & is.na(df$lon)) & !is.na(df$date_r), ]
   df = df[!duplicated(df[c("lat", "lon", "date_r")]), ]
 
-  unique_units = sort(unique(df$DATA_UNIT))
+  unique_units = sort(unique(df[["DATA_UNIT"]]))
+  match_audits = list()
 
   for(parameter_i in 1:length(parameters)){
 
@@ -677,31 +702,33 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
         next
       }
 
-      nc_p = nc_open(ncfile)
-      rawvar = ncvar_get(nc = nc_p, varid = as.vector(Parameter_Table$Fields[this_param_i]))
-      lon = ncvar_get(nc = nc_p, varid = "longitude")
-      lat = ncvar_get(nc = nc_p, varid = "latitude")
-      rawt = ncvar_get(nc = nc_p, varid = "time")
-      nc_close(nc_p)
+      nc_p = ncdf4::nc_open(ncfile)
+      rawvar = ncdf4::ncvar_get(nc = nc_p, varid = as.vector(Parameter_Table$Fields[this_param_i]))
+      lon = ncdf4::ncvar_get(nc = nc_p, varid = "longitude")
+      lat = ncdf4::ncvar_get(nc = nc_p, varid = "latitude")
+      rawt = ncdf4::ncvar_get(nc = nc_p, varid = "time")
+      ncdf4::nc_close(nc_p)
 
       t = lubridate::as_date(lubridate::as_datetime(as.numeric(rawt), origin = lubridate::ymd("1970/1/1")))
 
-      df_i = which(df$DATA_UNIT == unique_units[unit_i])
+      df_i = which(df[["DATA_UNIT"]] == unique_units[unit_i])
 
-      if (max(lon) > 180) {
-        xyt_df_i = df %>% dplyr::mutate(lon = ifelse(df$lon < 0, df$lon + 360, df$lon))
-      } else{
-        xyt_df_i = df
+      match_result = eds_match_indices(df[df_i, c("lon", "lat", "date_r")], lon, lat, t)
+      ijk = match_result$indices
+      valid_match = stats::complete.cases(ijk)
+      if (nrow(match_result$audit) > 0) {
+        match_audits[[length(match_audits) + 1]] = cbind(
+          dataset = param.name,
+          unit = unique_units[unit_i],
+          original_row = df_i[valid_match],
+          match_result$audit
+        )
       }
 
-      ijk = xyt_to_ijk(xyt_df = as.data.frame(xyt_df_i[df_i,c("lon","lat","date_r")]),
-                       x_grid = lon, y_grid = lat, t_grid = t,
-                       lon = lon, lat = lat, t = t)
-
-      droprows = which(is.na(ijk), arr.ind = T)[,1]
+      droprows = which(!valid_match)
 
       if (length(droprows) > 0){
-        ijk = ijk[-droprows,]
+        ijk = ijk[-droprows,, drop = FALSE]
         df_i = df_i[-droprows]
       }
 
@@ -756,7 +783,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
         if (Parameter_Table$Frequency[this_param_i] == "Weekly") tstep = 7
         if (Parameter_Table$Frequency[this_param_i] == "Daily") tstep = 1
 
-        ijk$t_01dy = ijk$t_k - (1/tstep-1)
+        ijk$t_01dy = ijk$t_k
         ijk$t_01wk = ijk$t_k - (7/tstep-1)
         ijk$t_01mo = round(ijk$t_k - (30.42/tstep-1))
         ijk$t_03mo = round(ijk$t_k - (91.25/tstep-1))
@@ -768,7 +795,15 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
 
         ijk[,c("t_k","t_01dy","t_01wk","t_01mo","t_03mo","t_06mo","t_01yr","t_03yr","t_05yr","t_10yr")][which(ijk[,c("t_k","t_01dy","t_01wk","t_01mo","t_03mo","t_06mo","t_01yr","t_03yr","t_05yr","t_10yr")] < 1, arr.ind = T)] = 1
 
-        for(sum_i in 1:length(paramsum)){
+        window_starts = eds_window_starts(ijk$t_k, tstep)
+        summary_results = eds_summarize_timeseries(rawvar, ijk, window_starts, paramsum, param.name)
+        for (column_name in names(summary_results)) {
+          if (!column_name %in% names(df)) df[[column_name]] = NA_real_
+          df[[column_name]][df_i] = summary_results[[column_name]]
+        }
+        save(df, file = file.path(eds_path, "eds_time.Rdata"))
+
+        for(sum_i in integer(0)){
 
           paramsum.name = paste0(paramsum[sum_i], "_", param.name)
 
@@ -876,6 +911,10 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25) {
 
   save(df_clim, file = file.path(eds_path, "eds_clim.RData"))
   save(df_time, file = file.path(eds_path, "eds_time.RData"))
+  readr::write_csv(df_time, file.path(eds_path, "eds_time.csv"))
+  if (length(match_audits) > 0) {
+    readr::write_csv(do.call(rbind, match_audits), file.path(eds_path, "eds_match_audit.csv"))
+  }
 
   options(warn = 0)
 

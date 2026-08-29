@@ -4,7 +4,15 @@
 \alias{run_eds}
 \title{Run Environmental Data Synthesis (EDS)}
 \usage{
-run_eds(lon, lat, unit, time, buffer = 0.25)
+run_eds(
+  lon,
+  lat,
+  unit,
+  time,
+  buffer = 0.25,
+  parameter_file = NULL,
+  output_dir = NULL
+)
 }
 \arguments{
 \item{lon}{Numeric vector of longitudes for the data points.}
@@ -16,10 +24,14 @@ run_eds(lon, lat, unit, time, buffer = 0.25)
 \item{time}{Vector of dates corresponding to each data point.}
 
 \item{buffer}{Numeric value specifying the buffer distance for spatial operations. Default is 0.25.}
+
+\item{parameter_file}{Optional path to an \code{eds_parameters.csv} file. If omitted, the function searches the working directory and output directory.}
+
+\item{output_dir}{Optional output directory for generated files. Defaults to a portable directory inside the working directory.}
 }
 \value{
 The function writes merged netCDF files and saves extracted climatological
-and time-series data to specified directories. It returns \code{NULL} invisibly.
+and time-series data to the selected output directory. It returns \code{NULL} invisibly.
 }
 \description{
 Downloads and processes environmental netCDF files based on provided parameters.
