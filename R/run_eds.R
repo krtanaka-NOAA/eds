@@ -286,8 +286,10 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
   select = dplyr::select
 
+  desktop_dir <- eds_get_desktop_dir()
+
   if (is.null(output_dir)) {
-    output_dir <- file.path("~", "Desktop", "eds_output")
+    output_dir <- file.path(desktop_dir, "eds_output")
   }
   output_dir <- normalizePath(output_dir, winslash = "/", mustWork = FALSE)
   if (!dir.exists(output_dir)) {
@@ -298,7 +300,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     candidate_files <- c(
       file.path(output_dir, "eds_parameters.csv"),
       file.path(getwd(), "eds_parameters.csv"),
-      file.path("~", "Desktop", "eds_parameters.csv")
+      file.path(desktop_dir, "eds_parameters.csv")
     )
     parameter_file <- candidate_files[file.exists(candidate_files)][1]
   }

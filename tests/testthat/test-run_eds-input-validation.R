@@ -39,6 +39,12 @@ test_that("the packaged example data exists and has expected structure", {
   expect_true(all(c("lon", "lat", "date") %in% names(df)))
 })
 
+test_that("eds_get_desktop_dir returns valid desktop path on current platform", {
+  desktop <- eds:::eds_get_desktop_dir()
+  expect_true(is.character(desktop) && length(desktop) == 1)
+  expect_true(nchar(desktop) > 0)
+})
+
 test_that("run_eds defaults output_dir to Desktop if not specified", {
   expect_error(
     run_eds(

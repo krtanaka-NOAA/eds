@@ -161,3 +161,32 @@ eds_summarize_timeseries <- function(raw_values, indices, window_starts, summari
   }
   as.data.frame(results, check.names = FALSE)
 }
+
+eds_get_desktop_dir <- function() {
+  home <- path.expand("~")
+  user_profile <- Sys.getenv("USERPROFILE")
+  home_drive_path <- if (nzchar(Sys.getenv("HOMEDRIVE")) && nzchar(Sys.getenv("HOMEPATH"))) {
+    paste0(Sys.getenv("HOMEDRIVE"), Sys.getenv("HOMEPATH"))
+  } else ""
+
+  bases <- unique(c(user_profile, home_drive_path, home))
+  bases <- bases[nzchar(bases)]
+
+  candidates <- c()
+  for (base in bases) {
+    candidates <- c(
+      candidates,
+      file.path(base, "Desktop"),
+      file.path(base, "OneDrive", "Desktop"),
+      file.path(base, "OneDrive - Personal", "Desktop")
+    )
+  }
+
+  existing <- candidates[dir.exists(candidates)]
+  if (length(existing) > 0) {
+    return(normalizePath(existing[1], winslash = "/", mustWork = FALSE))
+  }
+
+  fallback <- file.path(home, "Desktop")
+  normalizePath(fallback, winslash = "/", mustWork = FALSE)
+}
