@@ -8,13 +8,13 @@ The EDS package provides an automated framework for the spatiotemporal co-locati
 
 Rather than relying on broad regional averages, EDS automates the extraction of localized environmental data for specific survey coordinates and timestamps.
 
-Core Capabilities:
+## Core capabilities
 
-Data Integration: Seamlessly merges field survey data with hundreds of external environmental datasets. Supported variables include Sea Surface Temperature (SST), Chlorophyll-a (Chl-a), Photosynthetically Active Radiation (PAR), Turbidity (Kd490), Wave Height, Precipitation, Population Density, and Effluent.
+**Data integration.** Seamlessly merges field survey data with hundreds of external environmental datasets. Supported variables include Sea Surface Temperature (SST), Chlorophyll-a (Chl-a), Photosynthetically Active Radiation (PAR), Turbidity (Kd490), Wave Height, Precipitation, Population Density, and Effluent.
 
-Temporal Summarization: Ecosystems are shaped by past conditions, not just a single-day snapshot. EDS calculates the exact environmental conditions leading up to your survey date using customizable time windows (e.g., the previous 7 days, 30 days, or 10 years).
+**Temporal summarization.** Ecosystems are shaped by past conditions, not just a single-day snapshot. EDS calculates conditions leading up to each survey date across standard windows from one day through ten years.
 
-Automated Metrics: Computes standard historical summaries (Mean, Standard Deviation, Maximum, Minimum, Median, and Sum) to format the extracted environmental data into an analysis-ready structure for ecological and statistical modeling.
+**Automated metrics.** Computes historical summaries to format the extracted environmental data into an analysis-ready structure for ecological and statistical modeling.
 
 ## Installation
 
@@ -24,6 +24,16 @@ You can install the development version of eds from [GitHub](https://github.com/
 # install.packages("devtools")
 devtools::install_github("krtanaka/eds")
 ```
+
+## Usage
+
+`run_eds()` requires equally sized `lon`, `lat`, `unit`, and `time` vectors. Supply a parameter CSV with `parameter_file` and choose where generated files are written with `output_dir`.
+
+The parameter CSV must contain these columns:
+
+`Dataset`, `Download`, `Frequency`, `URL`, `Dataset_ID`, `Fields`, `Summaries`, and `Mask`.
+
+Only rows with `Download` set to `YES` are processed. Supported frequencies are `Climatology`, `Monthly`, `14day`, `8day`, `5day`, `Weekly`, `Daily`, and `1hour`. Non-climatology rows require one or more semicolon-separated summaries: `mean`, `q05`, `q95`, `sd`, `min`, `max`, `median`, or `sum`.
 
 ## Example
 
@@ -43,7 +53,8 @@ eds_parameter <- data.frame(
 )
 
 # Export the parameter configuration to a local CSV file
-write.csv(eds_parameter, file = file.path("/Users/", Sys.info()[7], "Desktop", "eds_parameters.csv"), row.names = FALSE)
+parameter_file <- file.path(tempdir(), "eds_parameters.csv")
+write.csv(eds_parameter, file = parameter_file, row.names = FALSE)
 
 # Example field observations
 df <- subset(df, region == "MHI")
@@ -52,6 +63,20 @@ df <- subset(df, region == "MHI")
 run_eds(lon = df$lon,
         lat = df$lat,
         unit = df$island,
-        time = df$date)
+  time = df$date,
+  parameter_file = parameter_file,
+  output_dir = "eds_output")
 ```
+
+## Outputs
+
+`run_eds()` writes its outputs to `output_dir` (default: `eds_output` in the current working directory):
+
+- `eds_parameters.csv`: a copy of the parameter configuration used for the run.
+- `eds_clim.RData`: extracted climatology data.
+- `eds_time.RData`: temporally summarized data.
+- `eds_time.csv`: the temporally summarized data in CSV form.
+- `eds_match_audit.csv`: requested and matched coordinates/dates, spatial distance, and temporal offset for time-series extractions.
+
+Time-series column suffixes identify the look-back window: `01dy`, `01wk`, `01mo`, `03mo`, `06mo`, `01yr`, `03yr`, `05yr`, `10yr`, `10yr_01yr`, and `all_before`.
 
