@@ -325,6 +325,12 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   df <- as.data.frame(list(lon = lon, lat = lat, unit = unit, date_r = time))
   df <- df[!is.na(df$lon) & !is.na(df$lat) & !is.na(df$date_r), , drop = FALSE]
 
+  df_dates <- suppressWarnings(as.Date(df$date_r))
+  if (any(is.na(df_dates))) {
+    df_dates <- suppressWarnings(as.Date(lubridate::parse_date_time(df$date_r, orders = c("ymd", "mdy", "dmy", "ymd HMS", "mdy HMS"), tz = "UTC")))
+  }
+  df$date_r <- df_dates
+
   df$unit <- gsub(" ", "_", as.character(df$unit))
 
   boxes <- stats::aggregate(
@@ -360,7 +366,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     cat(paste0("Downloading ", thisp$Dataset, "\n"))
 
     thisinfo <- tryCatch({
-      rerddap::info(datasetid = thisp$Dataset_ID, url = thisp$URL)
+      rerddap::info(datasetid = thisp$Dataset_ID, url = thisp$URL, callopts = list(timeout = 30))
     }, error = function(e) {
       cat("An error occurred: ", conditionMessage(e), "\n")
       cat("Unable to find the ERDDAP data by its ID...\n")
@@ -391,7 +397,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         next
       }
 
-      num_cores <- max(1, parallel::detectCores()/2)
+      num_cores <- min(4, max(1, parallel::detectCores()/2))
       doParallel::registerDoParallel(cores = num_cores)
 
       indices <- 1:length(uI)
@@ -422,7 +428,8 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
               longitude = thislong_vec,
               latitude  = thislat_vec,  # FIXED
               fmt       = "nc",
-              store     = rerddap::disk(path = pib_path)
+              store     = rerddap::disk(path = pib_path),
+              callopts  = list(timeout = 60)
             )
             file.rename(thisIP$summary$filename, targetfilename)
             cat(paste0("Spatial unit ", this_unit$unit, " written to disk. ", ii, " of ", length(uI), "\n"))
@@ -499,8 +506,9 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
             fields    = trimws(thisp$Fields),
             time      = c('last', 'last'),
             longitude = thislong_vec,
-            latitude  = thislat_vec, # FIXED
-            store     = rerddap::memory()
+            latitude  = thislat_vec,
+            store     = rerddap::memory(),
+            callopts  = list(timeout = 30)
           )
         }, error = function(e) {
           cat(paste0("\nGRIDDAP ERROR: ", e$message, "\n"))
@@ -524,15 +532,26 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         ts_start_df <- NCG[NCG$attribute_name == "time_coverage_start", c("value"), drop = FALSE]
         ts_start_df$value <- substring(ts_start_df$value, 1, 10)
-        ts_start <- lubridate::parse_date_time(ts_start_df$value, orders = c("ymd", "mdy", "dmy"), tz = "UTC")
-        ts_start <- ts_start + lubridate::days(1)
+        ds_start <- as.Date(lubridate::parse_date_time(ts_start_df$value, orders = c("ymd", "mdy", "dmy"), tz = "UTC"))
 
         ts_end_df <- NCG[NCG$attribute_name == "time_coverage_end", c("value"), drop = FALSE]
         ts_end_df$value <- substring(ts_end_df$value, 1, 10)
-        ts_end <- lubridate::parse_date_time(ts_end_df$value, orders = c("ymd", "mdy", "dmy"), tz = "UTC")
+        ds_end <- as.Date(lubridate::parse_date_time(ts_end_df$value, orders = c("ymd", "mdy", "dmy"), tz = "UTC"))
 
-        ts_end <- format(as.Date(ts_end) - lubridate::days(as.numeric(format(ts_end, "%d"))), "%Y-%m-%d UTC")
-        ts_end <- lubridate::parse_date_time(ts_end, orders = c("ymd", "mdy", "dmy"), tz = "UTC")
+        # Restrict time window to observation dates + 10.5 year lookback window (3835 days)
+        user_min_date <- min(df$date_r, na.rm = TRUE)
+        user_max_date <- max(df$date_r, na.rm = TRUE)
+
+        req_start <- max(ds_start, user_min_date - 3835)
+        req_end <- min(ds_end, user_max_date)
+
+        if (is.na(req_start) || is.na(req_end) || req_start > req_end) {
+          req_start <- ds_start
+          req_end <- ds_end
+        }
+
+        ts_start <- lubridate::parse_date_time(format(req_start, "%Y-%m-%d"), orders = "ymd", tz = "UTC")
+        ts_end <- lubridate::parse_date_time(format(req_end, "%Y-%m-%d"), orders = "ymd", tz = "UTC")
 
         total_timesteps = round((ts_end - ts_start)/timestep, 0) %>% as.numeric()
 
@@ -540,13 +559,13 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         Nblocks <- ceiling(as.numeric((ts_end - ts_start) / block_step))
 
-        if (Nblocks %% 1 != 0) {
-          Nblocks <- ceiling(Nblocks)
+        if (Nblocks %% 1 != 0 || Nblocks < 1) {
+          Nblocks <- max(1, ceiling(Nblocks))
         }
 
         block_step <- (ts_end - ts_start) / Nblocks
 
-        num_cores <- min(Nblocks, max(1, parallel::detectCores()/2))
+        num_cores <- min(4, Nblocks, max(1, parallel::detectCores()/2))
         doParallel::registerDoParallel(cores = num_cores)
 
         indices <- 1:Nblocks
@@ -578,19 +597,24 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
                   url       = thisp$URL,
                   fields    = c(thisp$Fields),
                   time      = c(this_start_val, this_end_val),
-                  longitude = thislong_vec, # FIXED
-                  latitude  = thislat_vec,  # FIXED
+                  longitude = thislong_vec,
+                  latitude  = thislat_vec,
                   fmt       = "nc",
                   store     = rerddap::disk(path = pib_path),
-                  read      = TRUE
+                  read      = TRUE,
+                  callopts  = list(timeout = 60)
                 )
                 continue_loop = FALSE
                 file.rename(thisIP$summary$filename, targetfilename)
 
               }, error = function(e) {
                 retry_count <- retry_count + 1
-                Sys.sleep(3)
+                Sys.sleep(2)
               })
+            }
+
+            if (continue_loop) {
+              cat(paste0("Warning: Failed to download block ", blockI, " for ", this_unit$unit, " after 3 retries.\n"))
             }
           }
         }
@@ -667,7 +691,13 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   ### extract timeseries ###
   cat("\nEDS is currently extracting timeseries data...\n")
 
-  df$date_r = lubridate::mdy(time)
+  if (!inherits(df$date_r, "Date")) {
+    df_dates <- suppressWarnings(as.Date(df$date_r))
+    if (any(is.na(df_dates))) {
+      df_dates <- suppressWarnings(as.Date(lubridate::parse_date_time(df$date_r, orders = c("ymd", "mdy", "dmy"), tz = "UTC")))
+    }
+    df$date_r <- df_dates
+  }
 
   paramdir = eds_path
   parameters = list.files(path = paramdir, full.names = F)

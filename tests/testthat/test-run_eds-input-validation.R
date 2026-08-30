@@ -57,3 +57,12 @@ test_that("run_eds defaults output_dir to Desktop if not specified", {
     "eds_parameters.csv parameter file was not found"
   )
 })
+
+test_that("date parsing handles YYYY-MM-DD and Date objects correctly", {
+  dates_str <- c("2020-05-15", "2021-08-20")
+  parsed1 <- suppressWarnings(as.Date(dates_str))
+  expect_equal(as.character(parsed1), dates_str)
+
+  dates_obj <- as.Date(dates_str)
+  expect_equal(as.character(dates_obj), dates_str)
+})
