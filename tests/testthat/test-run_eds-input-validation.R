@@ -1,13 +1,13 @@
 testthat::test_that("run_eds rejects invalid coordinate lengths", {
   testthat::expect_error(
-    eds::run_eds(lon = c(1, 2), lat = c(1), unit = c("A", "B"), time = c("2020-01-01", "2020-01-02")),
+    eds::run_eds(lon = c(1, 2), lat = c(1), unit = c("A", "B"), time = c("2020-01-01", "2020-01-02"), output_dir = tempdir()),
     "lon, lat, unit, and time must all have the same length"
   )
 })
 
 testthat::test_that("run_eds rejects invalid buffer", {
   testthat::expect_error(
-    eds::run_eds(lon = c(1), lat = c(1), unit = c("A"), time = c("2020-01-01"), buffer = -1),
+    eds::run_eds(lon = c(1), lat = c(1), unit = c("A"), time = c("2020-01-01"), buffer = -1, output_dir = tempdir()),
     "buffer must be a single non-negative numeric value"
   )
 })
@@ -36,23 +36,37 @@ testthat::test_that("the packaged example data exists and has expected structure
   testthat::expect_true(all(c("lon", "lat", "date") %in% names(df)))
 })
 
-testthat::test_that("eds_get_desktop_dir returns valid desktop path on current platform", {
-  desktop <- eds:::eds_get_desktop_dir()
-  testthat::expect_type(desktop, "character")
-  testthat::expect_length(desktop, 1)
-  testthat::expect_gt(nchar(desktop), 0)
+testthat::test_that("the bundled parameter file is available", {
+  parameter_file <- system.file("extdata", "eds_parameters.csv", package = "eds")
+
+  testthat::expect_true(nzchar(parameter_file))
+  testthat::expect_true(file.exists(parameter_file))
 })
 
-testthat::test_that("run_eds defaults output_dir to Desktop if not specified", {
+testthat::test_that("run_eds requires an explicit output directory", {
+  testthat::expect_error(
+    eds::run_eds(
+      lon = 1,
+      lat = 1,
+      unit = "A",
+      time = "2020-01-01",
+      parameter_file = tempfile(fileext = ".csv")
+    ),
+    "argument \"output_dir\" is missing"
+  )
+})
+
+testthat::test_that("run_eds validates output_dir", {
   testthat::expect_error(
     eds::run_eds(
       lon = c(1),
       lat = c(1),
       unit = c("A"),
       time = c("2020-01-01"),
-      parameter_file = tempfile("nonexistent", fileext = ".csv")
+      parameter_file = tempfile("nonexistent", fileext = ".csv"),
+      output_dir = ""
     ),
-    "eds_parameters.csv parameter file was not found"
+    "output_dir must be a single non-empty character path"
   )
 })
 

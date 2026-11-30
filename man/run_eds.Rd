@@ -11,7 +11,8 @@ run_eds(
   time,
   buffer = 0.25,
   parameter_file = NULL,
-  output_dir = NULL
+  output_dir,
+  force = FALSE
 )
 }
 \arguments{
@@ -25,9 +26,14 @@ run_eds(
 
 \item{buffer}{Numeric value specifying the buffer distance for spatial operations. Default is 0.25.}
 
-\item{parameter_file}{Optional path to an \code{eds_parameters.csv} file. If omitted, searches output directory, working directory, or Desktop.}
+\item{parameter_file}{Optional path to a custom \code{eds_parameters.csv} file. If
+omitted, the package's bundled parameter file is used.}
 
-\item{output_dir}{Optional output directory for generated files. Defaults to an "eds_output" folder on the Desktop if not specified.}
+\item{output_dir}{Output directory for generated files. Created recursively if
+it does not exist.}
+
+\item{force}{Logical; if \code{TRUE}, redownload existing artifacts even when their
+manifest metadata matches. Defaults to \code{FALSE}.}
 }
 \value{
 The function writes merged netCDF files and saves extracted climatological

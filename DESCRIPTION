@@ -24,7 +24,8 @@ Imports:
     dplyr,
     plyr,
     magrittr,
-    tidyselect
+    tidyselect,
+    jsonlite
 Suggests:
     testthat (>= 3.0.0)
 URL: https://github.com/krtanaka/eds

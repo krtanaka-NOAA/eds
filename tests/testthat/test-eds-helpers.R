@@ -34,6 +34,45 @@ testthat::test_that("parameter validation rejects unsupported summaries", {
   )
 })
 
+testthat::test_that("ERDDAP errors include request context and the original error", {
+  message <- eds:::eds_format_erddap_error(
+    operation = "metadata request",
+    dataset = "sst_id",
+    url = "https://example.com/erddap/",
+    error = simpleError("connection timed out"),
+    unit = "MHI"
+  )
+
+  testthat::expect_match(message, "ERDDAP metadata request failed")
+  testthat::expect_match(message, "Dataset: sst_id")
+  testthat::expect_match(message, "Spatial unit: MHI")
+  testthat::expect_match(message, "connection timed out")
+  testthat::expect_match(message, "server may be unavailable")
+})
+
+testthat::test_that("manifest entries are preserved and matched", {
+  manifest_path <- tempfile(fileext = ".json")
+  manifest <- eds:::eds_read_manifest(manifest_path)
+  metadata <- list(type = "timeseries_block", dataset_id = "sst", unit = "MHI")
+  manifest <- eds:::eds_update_manifest(manifest, "SST/file.nc", metadata)
+  eds:::eds_write_manifest(manifest, manifest_path)
+  restored <- eds:::eds_read_manifest(manifest_path)
+
+  testthat::expect_true(
+    eds:::eds_manifest_matches(restored, "SST/file.nc", metadata)
+  )
+  testthat::expect_true(
+    eds:::eds_manifest_matches(restored, "SST/file.nc", metadata)
+  )
+  testthat::expect_false(
+    eds:::eds_manifest_matches(
+      restored,
+      "SST/file.nc",
+      list(type = "timeseries_block", dataset_id = "other", unit = "MHI")
+    )
+  )
+})
+
 testthat::test_that("nearest grid matching handles out-of-range values", {
   indices <- eds:::eds_nearest_indices(c(0.1, 2.6, 5), c(0, 1, 2), buffer = 0.5)
 

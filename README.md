@@ -27,7 +27,7 @@ devtools::install_github("krtanaka/eds")
 
 ## Usage
 
-`run_eds()` requires equally sized `lon`, `lat`, `unit`, and `time` vectors. Supply a parameter CSV with `parameter_file` and choose where generated files are written with `output_dir`.
+`run_eds()` requires equally sized `lon`, `lat`, `unit`, and `time` vectors. It uses the parameter CSV bundled with the package by default. Supply a custom parameter CSV with `parameter_file` when needed, and always choose where generated files are written with `output_dir`.
 
 The parameter CSV must contain these columns:
 
@@ -40,22 +40,6 @@ Only rows with `Download` set to `YES` are processed. Supported frequencies are 
 ``` r
 library(eds)
 
-# Configure the target environmental datasets and desired summary metrics
-eds_parameter <- data.frame(
-  Dataset = c("Bathymetry_ETOPO_2022_v1_15s", "Sea_Surface_Temperature_OISST_Monthly"),
-  Download = c("YES", "YES"),
-  Frequency = c("Climatology", "Monthly"),
-  URL = c("https://coastwatch.pfeg.noaa.gov/erddap/", "https://upwell.pfeg.noaa.gov/erddap/"),
-  Dataset_ID = c("ETOPO_2022_v1_15s", "noaa_psl_4af9_4ab0_ab10"),
-  Fields = c("z", "sst"),
-  Summaries = c(NA, "mean;q05;q95;sd"),
-  Mask = c(FALSE, FALSE)
-)
-
-# Export the parameter configuration to a local CSV file
-parameter_file <- file.path(tempdir(), "eds_parameters.csv")
-write.csv(eds_parameter, file = parameter_file, row.names = FALSE)
-
 # Example field observations
 df <- subset(df, region == "MHI")
 
@@ -64,19 +48,22 @@ run_eds(lon = df$lon,
         lat = df$lat,
         unit = df$island,
   time = df$date,
-  parameter_file = parameter_file,
   output_dir = "eds_output")
 ```
 
 ## Outputs
 
-`run_eds()` writes its outputs to `output_dir` (default: `eds_output` folder on the Desktop if not specified):
+`run_eds()` writes its outputs to the explicitly supplied `output_dir`:
 
 - `eds_parameters.csv`: a copy of the parameter configuration used for the run.
+- `eds_manifest.json`: metadata used to validate reusable downloaded artifacts.
 - `eds_clim.RData`: extracted climatology data.
 - `eds_time.RData`: temporally summarized data.
 - `eds_time.csv`: the temporally summarized data in CSV form.
 - `eds_match_audit.csv`: requested and matched coordinates/dates, spatial distance, and temporal offset for time-series extractions.
+
+Existing downloaded artifacts are reused only when their request metadata matches
+the current run. Use `force = TRUE` to redownload matching artifacts explicitly.
 
 Time-series column suffixes identify the look-back window: `01dy`, `01wk`, `01mo`, `03mo`, `06mo`, `01yr`, `03yr`, `05yr`, `10yr`, `10yr_01yr`, and `all_before`.
 

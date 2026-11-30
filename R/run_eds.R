@@ -9,8 +9,12 @@
 #' @param unit Character vector specifying the unit (e.g., island name) for each point.
 #' @param time Vector of dates corresponding to each data point.
 #' @param buffer Numeric value specifying the buffer distance for spatial operations. Default is 0.25.
-#' @param parameter_file Optional path to an `eds_parameters.csv` file. If omitted, searches output directory, working directory, or Desktop.
-#' @param output_dir Optional output directory for generated files. Defaults to an "eds_output" folder on the Desktop if not specified.
+#' @param parameter_file Optional path to a custom `eds_parameters.csv` file. If
+#'   omitted, the package's bundled parameter file is used.
+#' @param output_dir Output directory for generated files. Created recursively if
+#'   it does not exist.
+#' @param force Logical; if `TRUE`, redownload existing artifacts even when their
+#'   manifest metadata matches. Defaults to `FALSE`.
 #'
 #' @return The function writes merged netCDF files and saves extracted climatological
 #' and time-series data to specified directories. It returns `NULL` invisibly.
@@ -25,7 +29,32 @@
 #'
 #' @export
 run_eds = function(lon, lat, unit, time, buffer = 0.25,
-                  parameter_file = NULL, output_dir = NULL) {
+                  parameter_file = NULL, output_dir, force = FALSE) {
+
+  # Local copies are exported to parallel workers for artifact validation.
+  eds_manifest_key <- function(path, root) {
+    path <- normalizePath(path, winslash = "/", mustWork = FALSE)
+    root <- normalizePath(root, winslash = "/", mustWork = FALSE)
+    prefix <- paste0(root, "/")
+    if (startsWith(path, prefix)) substring(path, nchar(prefix) + 1) else path
+  }
+  eds_manifest_matches <- function(manifest, key, metadata) {
+    entry <- manifest$artifacts[[key]]
+    !is.null(entry) && identical(
+      jsonlite::toJSON(entry, auto_unbox = TRUE, null = "null"),
+      jsonlite::toJSON(metadata, auto_unbox = TRUE, null = "null")
+    )
+  }
+  eds_check_existing_artifact <- function(path, key, metadata, manifest, force) {
+    if (!file.exists(path) || force) return(FALSE)
+    if (eds_manifest_matches(manifest, key, metadata)) return(TRUE)
+    stop(
+      "An existing EDS artifact does not match the requested parameters: ",
+      path,
+      ". Use force = TRUE to replace it.",
+      call. = FALSE
+    )
+  }
 
   length_no_na = function(x){return(length(x[!is.na(x)]))}
 
@@ -250,8 +279,6 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     return(quantile(x, .95, na.rm = T))
   }
 
-  options(warn = -1)
-
   if (!is.numeric(lon) || !is.numeric(lat)) {
     stop("Invalid input parameters: lon and lat must be numeric vectors.")
   }
@@ -286,28 +313,37 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
   select = dplyr::select
 
-  desktop_dir <- eds_get_desktop_dir()
-
-  if (is.null(output_dir)) {
-    output_dir <- file.path(desktop_dir, "eds_output")
+  if (!is.character(output_dir) || length(output_dir) != 1 ||
+      is.na(output_dir) || !nzchar(output_dir)) {
+    stop("output_dir must be a single non-empty character path.", call. = FALSE)
   }
+
+  if (!is.logical(force) || length(force) != 1 || is.na(force)) {
+    stop("force must be a single TRUE or FALSE value.", call. = FALSE)
+  }
+
   output_dir <- normalizePath(output_dir, winslash = "/", mustWork = FALSE)
   if (!dir.exists(output_dir)) {
-    dir.create(output_dir, recursive = TRUE)
+    if (!dir.create(output_dir, recursive = TRUE)) {
+      stop("Could not create output_dir: ", output_dir, call. = FALSE)
+    }
   }
 
   if (is.null(parameter_file)) {
-    candidate_files <- c(
-      file.path(output_dir, "eds_parameters.csv"),
-      file.path(getwd(), "eds_parameters.csv"),
-      file.path(desktop_dir, "eds_parameters.csv")
+    parameter_file <- system.file(
+      "extdata",
+      "eds_parameters.csv",
+      package = "eds"
     )
-    parameter_file <- candidate_files[file.exists(candidate_files)][1]
+
+    if (!nzchar(parameter_file)) {
+      stop("The bundled eds_parameters.csv file could not be found.", call. = FALSE)
+    }
   }
 
   if (is.null(parameter_file) || !file.exists(parameter_file)) {
     stop(
-      "The eds_parameters.csv parameter file was not found. Provide parameter_file = 'path/to/eds_parameters.csv' or create one in the working directory or output directory.",
+      "The eds_parameters.csv parameter file was not found. Provide parameter_file = 'path/to/eds_parameters.csv'.",
       call. = FALSE
     )
   }
@@ -316,6 +352,8 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   destination_path <- file.path(output_dir, "eds_parameters.csv")
   file.copy(from = parameter_file, to = destination_path, overwrite = TRUE)
   eds_path <- output_dir
+  manifest_path <- file.path(eds_path, "eds_manifest.json")
+  manifest <- eds_read_manifest(manifest_path)
 
   ParamDF <- readr::read_csv(destination_path, show_col_types = FALSE)
   ParamDF <- eds_validate_parameters(ParamDF)
@@ -360,7 +398,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   ### download ERDDAP netCDF files ###
   cat("\nEDS is currently downloading netCDF files...\n")
 
-  for (iP in 1:length(uP)){
+  for (iP in seq_along(uP)){
 
     thisp <- ParamDF[ParamDF$Dataset == uP[iP], , drop = FALSE]
     cat(paste0("Downloading ", thisp$Dataset, "\n"))
@@ -368,13 +406,17 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     thisinfo <- tryCatch({
       rerddap::info(datasetid = thisp$Dataset_ID, url = thisp$URL, callopts = list(timeout = 30))
     }, error = function(e) {
-      cat("An error occurred: ", conditionMessage(e), "\n")
-      cat("Unable to find the ERDDAP data by its ID...\n")
+      cat(eds_format_erddap_error(
+        operation = "metadata request",
+        dataset = thisp$Dataset_ID,
+        url = thisp$URL,
+        error = e
+      ), "\n")
       return(NULL)
     })
 
     if (is.null(thisinfo)) {
-      cat("Dataset not found on ERDDAP. Skipping to the next dataset...\n")
+      cat("Skipping this dataset.\n")
       next
     }
 
@@ -392,17 +434,20 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
       pib_path = file.path(paramoutpath, "Block_Level_Data")
       if (!dir.exists(pib_path)) dir.create(pib_path)
 
-      if (length(list.files(paramoutpath, pattern = "all_units")) > 0) {
-        cat(paste0("NetCDF files for ", thisp$Dataset, " already exists.\n"))
-        next
-      }
-
       num_cores <- min(4, max(1, parallel::detectCores()/2))
       doParallel::registerDoParallel(cores = num_cores)
 
       indices <- 1:length(uI)
 
-      foreach::foreach(ii = indices, .packages = c("rerddap")) %dopar% {
+      foreach::foreach(
+        ii = indices,
+        .packages = c("rerddap"),
+        .export = c(
+          "eds_manifest_key",
+          "eds_manifest_matches",
+          "eds_check_existing_artifact"
+        )
+      ) %dopar% {
 
         this_unit <- subset(bbox, unit == uI[ii])
 
@@ -419,7 +464,20 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         targetfilename <- file.path(pib_path, paste0(this_unit$unit, "_", thisp$Dataset, ".nc"))
 
-        if (!file.exists(targetfilename)) {
+        metadata <- list(
+          type = "climatology_unit",
+          dataset = as.character(thisp$Dataset),
+          dataset_id = as.character(thisp$Dataset_ID),
+          url = as.character(thisp$URL),
+          fields = as.character(thisp$Fields),
+          unit = as.character(this_unit$unit),
+          longitude = thislong_vec,
+          latitude = thislat_vec,
+          buffer = buffer
+        )
+        artifact_key <- eds_manifest_key(targetfilename, eds_path)
+
+        if (!eds_check_existing_artifact(targetfilename, artifact_key, metadata, manifest, force)) {
           tryCatch({
             thisIP <- rerddap::griddap(
               datasetx  = thisp$Dataset_ID,
@@ -434,18 +492,57 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
             file.rename(thisIP$summary$filename, targetfilename)
             cat(paste0("Spatial unit ", this_unit$unit, " written to disk. ", ii, " of ", length(uI), "\n"))
           }, error = function(e) {
-            cat(paste0("Error in unit ", this_unit$unit, ": ", e$message, ". Skipping...\n"))
+            cat(eds_format_erddap_error(
+              operation = "spatial data request",
+              dataset = thisp$Dataset_ID,
+              url = thisp$URL,
+              error = e,
+              unit = this_unit$unit
+            ), "\nSkipping this spatial unit.\n")
           })
         }
       }
 
       stopImplicitCluster()
 
+      for (unit_name in uI) {
+        unit_data <- subset(bbox, unit == unit_name)
+        unit_lon <- as.numeric(c(unit_data$x_min, unit_data$x_max))
+        if (long180or360 == 360) unit_lon <- ifelse(unit_lon < 0, unit_lon + 360, unit_lon)
+        unit_file <- file.path(pib_path, paste0(unit_name, "_", thisp$Dataset, ".nc"))
+        if (file.exists(unit_file)) {
+          unit_metadata <- list(
+            type = "climatology_unit",
+            dataset = as.character(thisp$Dataset),
+            dataset_id = as.character(thisp$Dataset_ID),
+            url = as.character(thisp$URL),
+            fields = as.character(thisp$Fields),
+            unit = as.character(unit_name),
+            longitude = sort(unit_lon),
+            latitude = sort(as.numeric(c(unit_data$y_min, unit_data$y_max))),
+            buffer = buffer
+          )
+          manifest <- eds_update_manifest(
+            manifest,
+            eds_manifest_key(unit_file, eds_path),
+            unit_metadata
+          )
+        }
+      }
+
       cat(paste0("Completed ", thisp$Dataset, ". Check: ", length(uI), " units data present.\n"))
 
       MergedRasterFileName = file.path(paramoutpath, paste0(uP[iP], "_all_units.nc"))
 
-      if (!file.exists(MergedRasterFileName)){
+      merged_metadata <- list(
+        type = "climatology_merged",
+        dataset = as.character(thisp$Dataset),
+        units = as.character(uI),
+        buffer = buffer
+      )
+      merged_key <- eds_manifest_key(MergedRasterFileName, eds_path)
+
+      if (!eds_check_existing_artifact(MergedRasterFileName, merged_key, merged_metadata, manifest, force)){
         cat(paste0("Completed each unit. Merging netCDF files now...\n"))
         ILnc = list.files(pib_path, pattern = "*.nc", full.names = T)
 
@@ -464,6 +561,9 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
                               overwrite = T)
         }
       }
+      if (file.exists(MergedRasterFileName)) {
+        manifest <- eds_update_manifest(manifest, merged_key, merged_metadata)
+      }
       cat(paste0("Completed ", thisp$Dataset, ". Check: all units merged netCDF file present.\n"))
     }
 
@@ -475,13 +575,27 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
       pib_path = file.path(paramoutpath, "Block_Level_Data")
       if (!dir.exists(pib_path)) dir.create(pib_path)
 
-      for (ii in 1:length(uI)){
+      for (ii in seq_along(uI)){
 
         this_unit <- subset(bbox, unit == uI[ii])
 
         targetfilename <- file.path(pib_path, paste0(this_unit$unit, "_", thisp$Dataset_ID, ".nc"))
 
-        if (file.exists(targetfilename)) {
+        probe_metadata <- list(
+          type = "timeseries_probe",
+          dataset = as.character(thisp$Dataset),
+          dataset_id = as.character(thisp$Dataset_ID),
+          url = as.character(thisp$URL),
+          fields = as.character(thisp$Fields),
+          frequency = as.character(thisp$Frequency),
+          unit = as.character(this_unit$unit),
+          longitude = sort(as.numeric(c(this_unit$x_min, this_unit$x_max))),
+          latitude = sort(as.numeric(c(this_unit$y_min, this_unit$y_max))),
+          buffer = buffer
+        )
+        probe_key <- eds_manifest_key(targetfilename, eds_path)
+
+        if (eds_check_existing_artifact(targetfilename, probe_key, probe_metadata, manifest, force)) {
           cat(paste0("NetCDF file for ", this_unit$unit, " already exists. Skipping...\n"))
           next
         }
@@ -511,12 +625,18 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
             callopts  = list(timeout = 30)
           )
         }, error = function(e) {
-          cat(paste0("\nGRIDDAP ERROR: ", e$message, "\n"))
+          cat("\n", eds_format_erddap_error(
+            operation = "time-series request",
+            dataset = thisp$Dataset_ID,
+            url = thisp$URL,
+            error = e,
+            unit = this_unit$unit
+          ), "\n", sep = "")
           return(NULL)
         })
 
         if (is.null(testIP)) {
-          cat("One or both longitude values outside data range. Skipping this unit...\n")
+          cat("Skipping this spatial unit.\n")
           next
         }
 
@@ -572,7 +692,15 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         blockI <- 0L
 
         # Parallel block execution
-        foreach::foreach(blockI = indices, .packages = c("lubridate", "rerddap")) %dopar% {
+        foreach::foreach(
+          blockI = indices,
+          .packages = c("lubridate", "rerddap"),
+          .export = c(
+            "eds_manifest_key",
+            "eds_manifest_matches",
+            "eds_check_existing_artifact"
+          )
+        ) %dopar% {
 
           this_start = lubridate::floor_date(ts_start + (blockI-1) * block_step, unit = "day")
           if (blockI > 1) this_start = this_start + lubridate::days(1)
@@ -585,10 +713,27 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
           this_start_val = as.character(lubridate::floor_date(ts_start + (blockI-1) * block_step, unit = "day"))
           this_end_val   = as.character(lubridate::floor_date(ts_start + ((blockI) * block_step) - timestep, unit = "day"))
 
-          if (!file.exists(targetfilename)) {
+          block_metadata = list(
+            type = "timeseries_block",
+            dataset = as.character(thisp$Dataset),
+            dataset_id = as.character(thisp$Dataset_ID),
+            url = as.character(thisp$URL),
+            fields = as.character(thisp$Fields),
+            frequency = as.character(thisp$Frequency),
+            unit = as.character(this_unit$unit),
+            start = this_start_val,
+            end = this_end_val,
+            longitude = thislong_vec,
+            latitude = thislat_vec,
+            buffer = buffer
+          )
+          block_key = eds_manifest_key(targetfilename, eds_path)
+
+          if (!eds_check_existing_artifact(targetfilename, block_key, block_metadata, manifest, force)) {
 
             continue_loop = TRUE
             retry_count = 0
+            last_error = NULL
 
             while(continue_loop && retry_count < 3) {
               tryCatch({
@@ -609,17 +754,74 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
               }, error = function(e) {
                 retry_count <- retry_count + 1
+                last_error <<- conditionMessage(e)
                 Sys.sleep(2)
               })
             }
 
             if (continue_loop) {
-              cat(paste0("Warning: Failed to download block ", blockI, " for ", this_unit$unit, " after 3 retries.\n"))
+              cat(paste0(
+                "ERDDAP block download failed after 3 attempts.\n",
+                "Dataset: ", thisp$Dataset_ID, "\n",
+                "Server: ", thisp$URL, "\n",
+                "Spatial unit: ", this_unit$unit, "\n",
+                "Block: ", blockI, "\n",
+                "Original error: ", last_error, "\n",
+                "The ERDDAP server may be unavailable, the request may have timed out, ",
+                "or the dataset request may be invalid.\n"
+              ))
             }
           }
         }
 
         doParallel::stopImplicitCluster()
+
+        block_metadata <- list(
+          type = "timeseries_block",
+          dataset = as.character(thisp$Dataset),
+          dataset_id = as.character(thisp$Dataset_ID),
+          url = as.character(thisp$URL),
+          fields = as.character(thisp$Fields),
+          frequency = as.character(thisp$Frequency),
+          unit = as.character(this_unit$unit),
+          longitude = thislong_vec,
+          latitude = thislat_vec,
+          buffer = buffer
+        )
+        for (block_index in indices) {
+          block_start <- lubridate::floor_date(
+            ts_start + (block_index - 1) * block_step,
+            unit = "day"
+          )
+          block_end <- lubridate::floor_date(
+            ts_start + block_index * block_step - timestep,
+            unit = "day"
+          )
+          if (block_end > ts_end || block_index == Nblocks) block_end <- ts_end
+          block_file <- file.path(
+            pib_path,
+            paste0(this_unit$unit, "_", thisp$Dataset, "_", block_start, "_", block_end, ".nc")
+          )
+          if (file.exists(block_file)) {
+            block_entry <- block_metadata
+            block_entry$start <- as.character(lubridate::floor_date(
+              ts_start + (block_index - 1) * block_step,
+              unit = "day"
+            ))
+            block_entry$end <- as.character(lubridate::floor_date(
+              ts_start + block_index * block_step - timestep,
+              unit = "day"
+            ))
+            if (as.Date(block_entry$end) > as.Date(ts_end) || block_index == Nblocks) {
+              block_entry$end <- as.character(ts_end)
+            }
+            manifest <- eds_update_manifest(
+              manifest,
+              eds_manifest_key(block_file, eds_path),
+              block_entry
+            )
+          }
+        }
 
         cat(paste0("Completed ", thisp$Dataset, ". Check: ", Nblocks, " blocks present for ", this_unit$unit, ". ", ii, " of ", length(uI), " units.\n"))
 
@@ -628,7 +830,19 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         outfile = file.path(pi_path, paste0(this_unit$unit, "_", thisp$Dataset, "_", lubridate::floor_date(ts_start, unit = "day"), "_", lubridate::floor_date(ts_end, unit = "day"), ".nc"))
 
-        if(!file.exists(outfile)){
+        merged_metadata = list(
+          type = "timeseries_merged",
+          dataset = as.character(thisp$Dataset),
+          dataset_id = as.character(thisp$Dataset_ID),
+          frequency = as.character(thisp$Frequency),
+          unit = as.character(this_unit$unit),
+          start = as.character(ts_start),
+          end = as.character(ts_end),
+          buffer = buffer
+        )
+        merged_key = eds_manifest_key(outfile, eds_path)
+
+        if(!eds_check_existing_artifact(outfile, merged_key, merged_metadata, manifest, force)){
           AllBlock = list.files(pib_path, full.names = T, pattern = this_unit$unit)
 
           if(length(AllBlock) > 0) {
@@ -636,6 +850,9 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
                                       variable_name = thisp$Fields,
                                       outfilename = outfile)
           }
+        }
+        if (file.exists(outfile)) {
+          manifest <- eds_update_manifest(manifest, merged_key, merged_metadata)
         }
         cat(paste0("Completed ", thisp$Dataset, ". Merged .nc time-series present for ", this_unit$unit, ".\n"))
       }
@@ -659,7 +876,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   rasterlist <- rasterlist[grep(paste(uP, collapse = "|"), rasterlist)]
   shift = raster::shift
 
-  for (raster_i in 1:length(rasterlist)){
+  for (raster_i in seq_along(rasterlist)){
 
     rasname_full = rasterlist[raster_i]
     rasname_sp = strsplit(rasname_full, "/")[[1]]
@@ -720,14 +937,14 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   unique_units = sort(unique(df[["DATA_UNIT"]]))
   match_audits = list()
 
-  for(parameter_i in 1:length(parameters)){
+  for(parameter_i in seq_along(parameters)){
 
     param.name = parameters[parameter_i]
     this_param_i = which(Parameter_Table$Dataset == param.name)
     godir = file.path(paramdir, param.name, "Unit_Level_Data")
-    paramsum = unlist(strsplit(as.vector(Parameter_Table[this_param_i, "Summaries"]), ";"))
+    paramsum = unlist(strsplit(as.character(Parameter_Table[this_param_i, "Summaries"]), ";"))
 
-    for(unit_i in 1:length(unique_units)){
+    for(unit_i in seq_along(unique_units)){
 
       ncfile = list.files(godir, pattern = paste0(unique_units[unit_i], "_"), full.names = T)
 
@@ -855,7 +1072,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
             eval(parse(text = paste0("df$",paramsum.name,"_ALLB4=-9991")))
           }
 
-          for(sumpt_i in 1:length(df_i)){
+          for(sumpt_i in seq_along(df_i)){
             ts_01dy = rawvar[ijk$x_i[sumpt_i], ijk$y_j[sumpt_i], ijk$t_01dy[sumpt_i]:ijk$t_k[sumpt_i]]
             ts_01wk = rawvar[ijk$x_i[sumpt_i], ijk$y_j[sumpt_i], ijk$t_01wk[sumpt_i]:ijk$t_k[sumpt_i]]
             ts_01mo = rawvar[ijk$x_i[sumpt_i], ijk$y_j[sumpt_i], ijk$t_01mo[sumpt_i]:ijk$t_k[sumpt_i]]
@@ -950,7 +1167,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     readr::write_csv(do.call(rbind, match_audits), file.path(eds_path, "eds_match_audit.csv"))
   }
 
-  options(warn = 0)
+  eds_write_manifest(manifest, manifest_path)
 
   cat("\nEDS run has been successfully completed.\n")
   cat("climatology output saved to:", file.path(eds_path, "eds_clim.RData"), "\n")

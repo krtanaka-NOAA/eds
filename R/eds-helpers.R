@@ -41,14 +41,16 @@ eds_validate_parameters <- function(parameters) {
   }
 
   time_series <- selected$Frequency != "Climatology"
-  summaries <- selected$Summaries[time_series]
-  if (any(is.na(summaries) | !nzchar(trimws(summaries)))) {
-    stop("Non-climatology datasets require one or more summaries in the Summaries column.", call. = FALSE)
-  }
-  summary_names <- unique(trimws(unlist(strsplit(summaries, ";", fixed = TRUE))))
-  unsupported_summaries <- setdiff(summary_names, eds_supported_summaries)
-  if (length(unsupported_summaries) > 0) {
-    stop("Unsupported summary function(s): ", paste(unsupported_summaries, collapse = ", "), call. = FALSE)
+  if (any(time_series)) {
+    summaries <- selected$Summaries[time_series]
+    if (any(is.na(summaries) | !nzchar(trimws(as.character(summaries))))) {
+      stop("Non-climatology datasets require one or more summaries in the Summaries column.", call. = FALSE)
+    }
+    summary_names <- unique(trimws(unlist(strsplit(as.character(summaries), ";", fixed = TRUE))))
+    unsupported_summaries <- setdiff(summary_names, eds_supported_summaries)
+    if (length(unsupported_summaries) > 0) {
+      stop("Unsupported summary function(s): ", paste(unsupported_summaries, collapse = ", "), call. = FALSE)
+    }
   }
 
   selected
@@ -128,6 +130,73 @@ eds_summary_function <- function(name) {
   )
 }
 
+eds_format_erddap_error <- function(operation, dataset, url, error, unit = NULL) {
+  context <- paste0(
+    "ERDDAP ", operation, " failed.\n",
+    "Dataset: ", dataset, "\n",
+    "Server: ", url
+  )
+  if (!is.null(unit)) {
+    context <- paste0(context, "\nSpatial unit: ", unit)
+  }
+  paste0(
+    context,
+    "\nOriginal error: ", conditionMessage(error), "\n",
+    "The ERDDAP server may be unavailable, the request may have timed out, ",
+    "or the dataset request may be invalid. Check the server URL, dataset ID, ",
+    "field names, coordinates, and dates before retrying."
+  )
+}
+
+eds_read_manifest <- function(path) {
+  if (!file.exists(path)) {
+    return(list(version = 1, artifacts = list()))
+  }
+
+  tryCatch(
+    jsonlite::read_json(path, simplifyVector = FALSE),
+    error = function(error) {
+      stop("Could not read the EDS manifest: ", conditionMessage(error), call. = FALSE)
+    }
+  )
+}
+
+eds_manifest_key <- function(path, root) {
+  path <- normalizePath(path, winslash = "/", mustWork = FALSE)
+  root <- normalizePath(root, winslash = "/", mustWork = FALSE)
+  prefix <- paste0(root, "/")
+  if (startsWith(path, prefix)) substring(path, nchar(prefix) + 1) else path
+}
+
+eds_manifest_matches <- function(manifest, key, metadata) {
+  entry <- manifest$artifacts[[key]]
+  !is.null(entry) && identical(
+    jsonlite::toJSON(entry, auto_unbox = TRUE, null = "null"),
+    jsonlite::toJSON(metadata, auto_unbox = TRUE, null = "null")
+  )
+}
+
+eds_check_existing_artifact <- function(path, key, metadata, manifest, force) {
+  if (!file.exists(path) || force) return(FALSE)
+  if (eds_manifest_matches(manifest, key, metadata)) return(TRUE)
+  stop(
+    "An existing EDS artifact does not match the requested parameters: ",
+    path,
+    ". Use force = TRUE to replace it.",
+    call. = FALSE
+  )
+}
+
+eds_update_manifest <- function(manifest, key, metadata) {
+  manifest$version <- 1
+  manifest$artifacts[[key]] <- metadata
+  manifest
+}
+
+eds_write_manifest <- function(manifest, path) {
+  jsonlite::write_json(manifest, path, auto_unbox = TRUE, pretty = TRUE)
+}
+
 eds_summarize_timeseries <- function(raw_values, indices, window_starts, summaries, dataset) {
   window_names <- c("DY01", "WK01", "MO01", "MO03", "MO06", "YR01", "YR03", "YR05", "YR10")
   window_values <- lapply(window_names, function(window_name) {
@@ -160,33 +229,4 @@ eds_summarize_timeseries <- function(raw_values, indices, window_starts, summari
     }
   }
   as.data.frame(results, check.names = FALSE)
-}
-
-eds_get_desktop_dir <- function() {
-  home <- path.expand("~")
-  user_profile <- Sys.getenv("USERPROFILE")
-  home_drive_path <- if (nzchar(Sys.getenv("HOMEDRIVE")) && nzchar(Sys.getenv("HOMEPATH"))) {
-    paste0(Sys.getenv("HOMEDRIVE"), Sys.getenv("HOMEPATH"))
-  } else ""
-
-  bases <- unique(c(user_profile, home_drive_path, home))
-  bases <- bases[nzchar(bases)]
-
-  candidates <- c()
-  for (base in bases) {
-    candidates <- c(
-      candidates,
-      file.path(base, "Desktop"),
-      file.path(base, "OneDrive", "Desktop"),
-      file.path(base, "OneDrive - Personal", "Desktop")
-    )
-  }
-
-  existing <- candidates[dir.exists(candidates)]
-  if (length(existing) > 0) {
-    return(normalizePath(existing[1], winslash = "/", mustWork = FALSE))
-  }
-
-  fallback <- file.path(home, "Desktop")
-  normalizePath(fallback, winslash = "/", mustWork = FALSE)
 }
