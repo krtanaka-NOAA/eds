@@ -1,0 +1,89 @@
+testthat::test_that("parameter validation normalizes downloads and accepts valid rows", {
+  parameters <- data.frame(
+    Dataset = "SST",
+    Download = " yes ",
+    Frequency = "Daily",
+    URL = "https://example.com/erddap/",
+    Dataset_ID = "sst_id",
+    Fields = "sst",
+    Summaries = "mean;q05",
+    Mask = "FALSE"
+  )
+
+  validated <- eds:::eds_validate_parameters(parameters)
+
+  testthat::expect_identical(validated$Download, "YES")
+  testthat::expect_identical(validated$Dataset_ID, "sst_id")
+})
+
+testthat::test_that("parameter validation rejects unsupported summaries", {
+  parameters <- data.frame(
+    Dataset = "SST",
+    Download = "YES",
+    Frequency = "Daily",
+    URL = "https://example.com/erddap/",
+    Dataset_ID = "sst_id",
+    Fields = "sst",
+    Summaries = "mean;unsupported",
+    Mask = "FALSE"
+  )
+
+  testthat::expect_error(
+    eds:::eds_validate_parameters(parameters),
+    "Unsupported summary function"
+  )
+})
+
+testthat::test_that("nearest grid matching handles out-of-range values", {
+  indices <- eds:::eds_nearest_indices(c(0.1, 2.6, 5), c(0, 1, 2), buffer = 0.5)
+
+  testthat::expect_equal(indices, c(1L, NA_integer_, NA_integer_))
+})
+
+testthat::test_that("observation matching records matched coordinates and offsets", {
+  observations <- data.frame(
+    lon = c(-1, 1.1),
+    lat = c(10, 10.1),
+    date_r = as.Date(c("2020-01-01", "2020-01-03"))
+  )
+
+  matched <- eds:::eds_match_indices(
+    observations,
+    longitude = c(359, 1),
+    latitude = c(10, 11),
+    dates = as.Date(c("2020-01-01", "2020-01-03"))
+  )
+
+  testthat::expect_equal(matched$indices$x_i, c(1L, 2L))
+  testthat::expect_equal(matched$indices$y_j, c(1L, 1L))
+  testthat::expect_equal(matched$audit$temporal_offset_days, c(0, 0))
+})
+
+testthat::test_that("window starts are bounded by the first observation", {
+  starts <- eds:::eds_window_starts(time_index = c(1, 5), timestep_days = 1)
+
+  testthat::expect_true(all(starts >= 1))
+  testthat::expect_equal(starts$DY01, c(1, 5))
+})
+
+testthat::test_that("time-series summaries are computed for each requested window", {
+  raw_values <- array(c(1:5, 10:14), dim = c(2, 1, 5))
+  indices <- data.frame(x_i = c(1L, 2L), y_j = c(1L, 1L), t_k = c(5L, 5L))
+  window_starts <- data.frame(
+    DY01 = c(5, 5), WK01 = c(1, 1), MO01 = c(1, 1), MO03 = c(1, 1),
+    MO06 = c(1, 1), YR01 = c(1, 1), YR03 = c(1, 1), YR05 = c(1, 1),
+    YR10 = c(1, 1)
+  )
+
+  summaries <- eds:::eds_summarize_timeseries(
+    raw_values,
+    indices,
+    window_starts,
+    summaries = c("mean", "max"),
+    dataset = "SST"
+  )
+
+  testthat::expect_equal(summaries$mean_SST_DY01, c(13, 14))
+  testthat::expect_equal(summaries$max_SST_ALLB4, c(13, 14))
+  testthat::expect_equal(ncol(summaries), 22)
+})

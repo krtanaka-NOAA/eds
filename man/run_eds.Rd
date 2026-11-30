@@ -31,7 +31,7 @@ run_eds(
 }
 \value{
 The function writes merged netCDF files and saves extracted climatological
-and time-series data to the selected output directory. It returns \code{NULL} invisibly.
+and time-series data to specified directories. It returns \code{NULL} invisibly.
 }
 \description{
 Downloads and processes environmental netCDF files based on provided parameters.

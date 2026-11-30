@@ -4,6 +4,9 @@
 #' and date information. This bundled dataset is suitable for demonstrating the
 #' package workflow and testing input validation.
 #'
+#' @name df
+#' @docType data
+#'
 #' @format A data frame with 11774 rows and 10 variables:
 #' \describe{
 #'   \item{site_visit_id}{Numeric site visit identifier.}
