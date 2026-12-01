@@ -27,13 +27,13 @@ devtools::install_github("krtanaka/eds")
 
 ## Usage
 
-`run_eds()` requires equally sized `lon`, `lat`, `unit`, and `time` vectors. It uses the parameter CSV bundled with the package by default. Supply a custom parameter CSV with `parameter_file` when needed, and always choose where generated files are written with `output_dir`.
+`run_eds()` requires equally sized `lon`, `lat`, `unit`, and `time` vectors. It uses the parameter CSV bundled with the package by default. Supply a custom parameter CSV with `parameter_file` when needed, choose datasets with `datasets`, and always choose where generated files are written with `output_dir`.
 
 The parameter CSV must contain these columns:
 
 `Dataset`, `Download`, `Frequency`, `URL`, `Dataset_ID`, `Fields`, `Summaries`, and `Mask`.
 
-Only rows with `Download` set to `YES` are processed. Supported frequencies are `Climatology`, `Monthly`, `14day`, `8day`, `5day`, `Weekly`, `Daily`, and `1hour`. Non-climatology rows require one or more semicolon-separated summaries: `mean`, `q05`, `q95`, `sd`, `min`, `max`, `median`, or `sum`.
+If `datasets` is omitted, rows with `Download` set to `YES` are processed for backward compatibility. If `datasets` is supplied, those named rows are processed regardless of their `Download` value. Supported frequencies are `Climatology`, `Monthly`, `14day`, `8day`, `5day`, `Weekly`, `Daily`, and `1hour`. Non-climatology rows require one or more semicolon-separated summaries: `mean`, `q05`, `q95`, `sd`, `min`, `max`, `median`, or `sum`.
 
 ## Example
 
@@ -41,13 +41,14 @@ Only rows with `Download` set to `YES` are processed. Supported frequencies are 
 library(eds)
 
 # Example field observations
-df <- subset(df, region == "MHI")
+ncrmp_sites <- subset(ncrmp_sites, region == "MHI")
 
 # Execute the spatiotemporal matching and extraction framework
-run_eds(lon = df$lon,
-        lat = df$lat,
-        unit = df$island,
-  time = df$date,
+run_eds(lon = ncrmp_sites$lon,
+        lat = ncrmp_sites$lat,
+        unit = ncrmp_sites$island,
+        time = ncrmp_sites$date,
+        datasets = c("Wave_Height_WW3_Global_Hourly"),
   output_dir = "eds_output")
 ```
 
@@ -64,6 +65,8 @@ run_eds(lon = df$lon,
 
 Existing downloaded artifacts are reused only when their request metadata matches
 the current run. Use `force = TRUE` to redownload matching artifacts explicitly.
+By default, `run_eds()` displays a dataset progress bar; use `progress = FALSE`
+for non-interactive scripts or CI.
 
 Time-series column suffixes identify the look-back window: `01dy`, `01wk`, `01mo`, `03mo`, `06mo`, `01yr`, `03yr`, `05yr`, `10yr`, `10yr_01yr`, and `all_before`.
 

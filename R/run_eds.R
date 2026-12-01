@@ -13,8 +13,12 @@
 #'   omitted, the package's bundled parameter file is used.
 #' @param output_dir Output directory for generated files. Created recursively if
 #'   it does not exist.
+#' @param datasets Optional character vector of dataset names to process. If
+#'   omitted, rows with `Download = YES` are used for backward compatibility.
 #' @param force Logical; if `TRUE`, redownload existing artifacts even when their
 #'   manifest metadata matches. Defaults to `FALSE`.
+#' @param progress Logical; if `TRUE`, display a progress bar while processing
+#'   datasets. Defaults to `TRUE`.
 #'
 #' @return The function writes merged netCDF files and saves extracted climatological
 #' and time-series data to specified directories. It returns `NULL` invisibly.
@@ -29,7 +33,8 @@
 #'
 #' @export
 run_eds = function(lon, lat, unit, time, buffer = 0.25,
-                  parameter_file = NULL, output_dir, force = FALSE) {
+                  parameter_file = NULL, output_dir, datasets = NULL,
+                  force = FALSE, progress = TRUE) {
 
   # Local copies are exported to parallel workers for artifact validation.
   eds_manifest_key <- function(path, root) {
@@ -298,7 +303,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
   required_packages <- c(
     "rerddap", "readr", "ncdf4", "raster", "lubridate", "abind", "plyr",
-    "dplyr", "doParallel", "foreach", "sp", "magrittr", "tidyselect"
+    "dplyr", "doParallel", "foreach", "sp", "tidyselect"
   )
 
   missing_packages <- required_packages[!vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)]
@@ -320,6 +325,10 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
   if (!is.logical(force) || length(force) != 1 || is.na(force)) {
     stop("force must be a single TRUE or FALSE value.", call. = FALSE)
+  }
+
+  if (!is.logical(progress) || length(progress) != 1 || is.na(progress)) {
+    stop("progress must be a single TRUE or FALSE value.", call. = FALSE)
   }
 
   output_dir <- normalizePath(output_dir, winslash = "/", mustWork = FALSE)
@@ -356,9 +365,10 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   manifest <- eds_read_manifest(manifest_path)
 
   ParamDF <- readr::read_csv(destination_path, show_col_types = FALSE)
-  ParamDF <- eds_validate_parameters(ParamDF)
+  ParamDF <- eds_validate_parameters(ParamDF, datasets = datasets)
 
   uP <- unique(ParamDF$Dataset)
+  selected_datasets <- uP
 
   df <- as.data.frame(list(lon = lon, lat = lat, unit = unit, date_r = time))
   df <- df[!is.na(df$lon) & !is.na(df$lat) & !is.na(df$date_r), , drop = FALSE]
@@ -398,7 +408,13 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   ### download ERDDAP netCDF files ###
   cat("\nEDS is currently downloading netCDF files...\n")
 
-  for (iP in seq_along(uP)){
+  dataset_indices <- if (progress) {
+    cli::cli_progress_along(uP, name = "Processing datasets")
+  } else {
+    seq_along(uP)
+  }
+
+  for (iP in dataset_indices){
 
     thisp <- ParamDF[ParamDF$Dataset == uP[iP], , drop = FALSE]
     cat(paste0("Downloading ", thisp$Dataset, "\n"))
@@ -437,7 +453,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
       num_cores <- min(4, max(1, parallel::detectCores()/2))
       doParallel::registerDoParallel(cores = num_cores)
 
-      indices <- 1:length(uI)
+      indices <- seq_along(uI)
 
       foreach::foreach(
         ii = indices,
@@ -642,13 +658,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         NCG = thisinfo$alldata$NC_GLOBAL
 
-        if (thisp$Frequency == "Monthly") timestep = 30.42
-        if (thisp$Frequency == "14day") timestep = 14
-        if (thisp$Frequency == "8day") timestep = 8
-        if (thisp$Frequency == "5day") timestep = 5
-        if (thisp$Frequency == "Weekly") timestep = 7
-        if (thisp$Frequency == "Daily") timestep = 1
-        if (thisp$Frequency == "1hour") timestep = round(1/6, 2)
+        timestep <- eds_frequency_timestep(thisp$Frequency)
 
         ts_start_df <- NCG[NCG$attribute_name == "time_coverage_start", c("value"), drop = FALSE]
         ts_start_df$value <- substring(ts_start_df$value, 1, 10)
@@ -673,7 +683,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         ts_start <- lubridate::parse_date_time(format(req_start, "%Y-%m-%d"), orders = "ymd", tz = "UTC")
         ts_end <- lubridate::parse_date_time(format(req_end, "%Y-%m-%d"), orders = "ymd", tz = "UTC")
 
-        total_timesteps = round((ts_end - ts_start)/timestep, 0) %>% as.numeric()
+        total_timesteps = as.numeric(round((ts_end - ts_start)/timestep, 0))
 
         block_step <- timestep * 1000
 
@@ -685,7 +695,8 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         block_step <- (ts_end - ts_start) / Nblocks
 
-        num_cores <- min(4, Nblocks, max(1, parallel::detectCores()/2))
+        # Temporary diagnostic setting: run time-series blocks sequentially.
+        num_cores <- 1L
         doParallel::registerDoParallel(cores = num_cores)
 
         indices <- 1:Nblocks
@@ -870,10 +881,14 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   rasterlist = list.files(eds_path, recursive = T, pattern = "_all_units.nc", full.names = T)
 
   ParamDF <- readr::read_csv(file.path(eds_path, "eds_parameters.csv"), show_col_types = FALSE)
-  ParamDF <- ParamDF[ParamDF$Download == "YES", , drop = FALSE]
-  uP <- unique(ParamDF$Dataset[ParamDF$Frequency == "Climatology"])
+  ParamDF <- ParamDF[ParamDF$Dataset %in% selected_datasets, , drop = FALSE]
+  climatology_datasets <- unique(
+    ParamDF$Dataset[ParamDF$Frequency == "Climatology"]
+  )
 
-  rasterlist <- rasterlist[grep(paste(uP, collapse = "|"), rasterlist)]
+  rasterlist <- rasterlist[
+    grep(paste(climatology_datasets, collapse = "|"), rasterlist)
+  ]
   shift = raster::shift
 
   for (raster_i in seq_along(rasterlist)){
@@ -920,7 +935,12 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   parameters = list.files(path = paramdir, full.names = F)
 
   Parameter_Table = utils::read.csv(file.path(eds_path, "eds_parameters.csv"))
-  Parameter_Table = Parameter_Table[Parameter_Table$Download == "YES" & Parameter_Table$Frequency != "Climatology", , drop = FALSE]
+  Parameter_Table = Parameter_Table[
+    Parameter_Table$Dataset %in% selected_datasets &
+      Parameter_Table$Frequency != "Climatology",
+    ,
+    drop = FALSE
+  ]
   parameters = unique(Parameter_Table$Dataset)
 
   PT = points_in_polys(df$lon, df$lat, bbox)
@@ -1027,12 +1047,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
           cnt = cnt + 1
         }
 
-        if (Parameter_Table$Frequency[this_param_i] == "Monthly") tstep = 30.42
-        if (Parameter_Table$Frequency[this_param_i] == "14day") tstep = 14
-        if (Parameter_Table$Frequency[this_param_i] == "8day") tstep = 8
-        if (Parameter_Table$Frequency[this_param_i] == "5day") tstep = 5
-        if (Parameter_Table$Frequency[this_param_i] == "Weekly") tstep = 7
-        if (Parameter_Table$Frequency[this_param_i] == "Daily") tstep = 1
+        tstep <- eds_frequency_timestep(Parameter_Table$Frequency[this_param_i])
 
         ijk$t_01dy = ijk$t_k
         ijk$t_01wk = ijk$t_k - (7/tstep-1)
@@ -1156,7 +1171,8 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   names(df) <- gsub("_YR10", "_10yr", names(df))
   names(df) <- gsub("_ALLB4", "_all_before", names(df))
 
-  df = df %>% dplyr::mutate(dplyr::across(tidyselect::where(is.numeric), ~ round(., 3)))
+  df = df |>
+    dplyr::mutate(dplyr::across(tidyselect::where(is.numeric), ~ round(., 3)))
 
   df_time = df
 

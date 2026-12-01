@@ -4,7 +4,7 @@
 #' and date information. This bundled dataset is suitable for demonstrating the
 #' package workflow and testing input validation.
 #'
-#' @name df
+#' @name ncrmp_sites
 #' @docType data
 #'
 #' @format A data frame with 11774 rows and 10 variables:
@@ -21,4 +21,17 @@
 #'   \item{year}{Year component of the survey date.}
 #' }
 #'
-"df"
+"ncrmp_sites"
+
+#' Small example subset of NCRMP site observations
+#'
+#' A reproducible 100-row random subset of `ncrmp_sites`, restricted to the
+#' MHI region and observations from 2017 through 2019.
+#'
+#' @name sites_df
+#' @docType data
+#'
+#' @format A data frame with 100 rows and 10 variables. See [ncrmp_sites]
+#'   for variable descriptions.
+#'
+"sites_df"

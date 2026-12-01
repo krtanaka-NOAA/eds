@@ -31,9 +31,17 @@ testthat::test_that("run_eds requires an existing parameter file", {
 })
 
 testthat::test_that("the packaged example data exists and has expected structure", {
-  utils::data("df", package = "eds")
-  testthat::expect_true(is.data.frame(df))
-  testthat::expect_true(all(c("lon", "lat", "date") %in% names(df)))
+  utils::data("ncrmp_sites", package = "eds")
+  testthat::expect_true(is.data.frame(ncrmp_sites))
+  testthat::expect_true(all(c("lon", "lat", "date") %in% names(ncrmp_sites)))
+})
+
+testthat::test_that("the packaged site sample has the expected scope", {
+  utils::data("sites_df", package = "eds")
+
+  testthat::expect_equal(nrow(sites_df), 100)
+  testthat::expect_true(all(sites_df$region == "MHI"))
+  testthat::expect_true(all(sites_df$year %in% c("2017", "2018", "2019")))
 })
 
 testthat::test_that("the bundled parameter file is available", {
@@ -67,6 +75,20 @@ testthat::test_that("run_eds validates output_dir", {
       output_dir = ""
     ),
     "output_dir must be a single non-empty character path"
+  )
+})
+
+testthat::test_that("run_eds validates progress", {
+  testthat::expect_error(
+    eds::run_eds(
+      lon = 1,
+      lat = 1,
+      unit = "A",
+      time = "2020-01-01",
+      output_dir = tempdir(),
+      progress = NA
+    ),
+    "progress must be a single TRUE or FALSE value"
   )
 })
 

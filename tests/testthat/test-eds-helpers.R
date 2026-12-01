@@ -16,6 +16,98 @@ testthat::test_that("parameter validation normalizes downloads and accepts valid
   testthat::expect_identical(validated$Dataset_ID, "sst_id")
 })
 
+testthat::test_that("explicit datasets override Download flags", {
+  parameters <- data.frame(
+    Dataset = c("SST", "Waves"),
+    Download = c("NO", "YES"),
+    Frequency = c("Daily", "Daily"),
+    URL = c("https://example.com/erddap/", "https://example.com/erddap/"),
+    Dataset_ID = c("sst_id", "waves_id"),
+    Fields = c("sst", "waves"),
+    Summaries = c("mean", "mean"),
+    Mask = c("FALSE", "FALSE")
+  )
+
+  selected <- eds:::eds_validate_parameters(parameters, datasets = "SST")
+
+  testthat::expect_identical(selected$Dataset, "SST")
+})
+
+testthat::test_that("explicit datasets must be present in the parameter file", {
+  parameters <- data.frame(
+    Dataset = "SST",
+    Download = "YES",
+    Frequency = "Daily",
+    URL = "https://example.com/erddap/",
+    Dataset_ID = "sst_id",
+    Fields = "sst",
+    Summaries = "mean",
+    Mask = "FALSE"
+  )
+
+  testthat::expect_error(
+    eds:::eds_validate_parameters(parameters, datasets = "Waves"),
+    "not in the parameter file"
+  )
+})
+
+testthat::test_that("dataset listing returns unique values in file order", {
+  parameter_file <- tempfile(fileext = ".csv")
+  utils::write.csv(
+    data.frame(Dataset = c("SST", "Waves", "SST")),
+    parameter_file,
+    row.names = FALSE
+  )
+  on.exit(unlink(parameter_file), add = TRUE)
+
+  testthat::expect_identical(
+    eds::eds_list_datasets(parameter_file),
+    c("SST", "Waves")
+  )
+})
+
+testthat::test_that("dataset listing rejects files without a Dataset column", {
+  parameter_file <- tempfile(fileext = ".csv")
+  utils::write.csv(data.frame(Name = "SST"), parameter_file, row.names = FALSE)
+  on.exit(unlink(parameter_file), add = TRUE)
+
+  testthat::expect_error(
+    eds::eds_list_datasets(parameter_file),
+    "must contain a 'Dataset' column"
+  )
+})
+
+testthat::test_that("parameter table returns all or selected datasets", {
+  parameter_file <- tempfile(fileext = ".csv")
+  utils::write.csv(
+    data.frame(
+      Dataset = c("SST", "Waves", "SST"),
+      Frequency = c("Daily", "Weekly", "Daily")
+    ),
+    parameter_file,
+    row.names = FALSE
+  )
+  on.exit(unlink(parameter_file), add = TRUE)
+
+  all_parameters <- eds::eds_parameter_table(parameter_file)
+  selected_parameters <- eds::eds_parameter_table(parameter_file, "Waves")
+
+  testthat::expect_equal(nrow(all_parameters), 3)
+  testthat::expect_identical(selected_parameters$Dataset, "Waves")
+  testthat::expect_identical(selected_parameters$Frequency, "Weekly")
+})
+
+testthat::test_that("parameter table rejects unknown datasets", {
+  parameter_file <- tempfile(fileext = ".csv")
+  utils::write.csv(data.frame(Dataset = "SST"), parameter_file, row.names = FALSE)
+  on.exit(unlink(parameter_file), add = TRUE)
+
+  testthat::expect_error(
+    eds::eds_parameter_table(parameter_file, "Waves"),
+    "not in the parameter file"
+  )
+})
+
 testthat::test_that("parameter validation rejects unsupported summaries", {
   parameters <- data.frame(
     Dataset = "SST",
@@ -77,6 +169,10 @@ testthat::test_that("nearest grid matching handles out-of-range values", {
   indices <- eds:::eds_nearest_indices(c(0.1, 2.6, 5), c(0, 1, 2), buffer = 0.5)
 
   testthat::expect_equal(indices, c(1L, NA_integer_, NA_integer_))
+})
+
+testthat::test_that("hourly frequency uses one twenty-fourth of a day", {
+  testthat::expect_equal(eds:::eds_frequency_timestep("1hour"), 1 / 24)
 })
 
 testthat::test_that("observation matching records matched coordinates and offsets", {

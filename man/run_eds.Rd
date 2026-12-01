@@ -12,7 +12,9 @@ run_eds(
   buffer = 0.25,
   parameter_file = NULL,
   output_dir,
-  force = FALSE
+  datasets = NULL,
+  force = FALSE,
+  progress = TRUE
 )
 }
 \arguments{
@@ -32,8 +34,14 @@ omitted, the package's bundled parameter file is used.}
 \item{output_dir}{Output directory for generated files. Created recursively if
 it does not exist.}
 
+\item{datasets}{Optional character vector of dataset names to process. If
+omitted, rows with \code{Download = YES} are used for backward compatibility.}
+
 \item{force}{Logical; if \code{TRUE}, redownload existing artifacts even when their
 manifest metadata matches. Defaults to \code{FALSE}.}
+
+\item{progress}{Logical; if \code{TRUE}, display a progress bar while processing
+datasets. Defaults to \code{TRUE}.}
 }
 \value{
 The function writes merged netCDF files and saves extracted climatological

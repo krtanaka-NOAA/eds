@@ -4,7 +4,21 @@ eds_supported_frequencies <- c(
 
 eds_supported_summaries <- c("mean", "q05", "q95", "sd", "min", "max", "median", "sum")
 
-eds_validate_parameters <- function(parameters) {
+eds_frequency_timestep <- function(frequency) {
+  switch(
+    frequency,
+    Monthly = 30.42,
+    `14day` = 14,
+    `8day` = 8,
+    `5day` = 5,
+    Weekly = 7,
+    Daily = 1,
+    `1hour` = 1 / 24,
+    stop("Unsupported frequency: ", frequency, call. = FALSE)
+  )
+}
+
+eds_validate_parameters <- function(parameters, datasets = NULL) {
   required_columns <- c("Dataset", "Download", "Frequency", "URL", "Dataset_ID", "Fields", "Summaries", "Mask")
   missing_columns <- setdiff(required_columns, names(parameters))
   if (length(missing_columns) > 0) {
@@ -16,9 +30,26 @@ eds_validate_parameters <- function(parameters) {
     stop("Download must contain only YES or NO.", call. = FALSE)
   }
 
-  selected <- parameters[parameters$Download == "YES", , drop = FALSE]
+  if (!is.null(datasets)) {
+    if (!is.character(datasets) || length(datasets) == 0 || any(is.na(datasets)) ||
+        any(!nzchar(trimws(datasets)))) {
+      stop("datasets must be a non-empty character vector.", call. = FALSE)
+    }
+    datasets <- unique(trimws(datasets))
+    missing_datasets <- setdiff(datasets, parameters$Dataset)
+    if (length(missing_datasets) > 0) {
+      stop(
+        "The requested dataset(s) are not in the parameter file: ",
+        paste(missing_datasets, collapse = ", "),
+        call. = FALSE
+      )
+    }
+    selected <- parameters[parameters$Dataset %in% datasets, , drop = FALSE]
+  } else {
+    selected <- parameters[parameters$Download == "YES", , drop = FALSE]
+  }
   if (nrow(selected) == 0) {
-    stop("The parameter file does not select any datasets for download.", call. = FALSE)
+    stop("No datasets were selected for processing.", call. = FALSE)
   }
 
   invalid_frequency <- setdiff(unique(selected$Frequency), eds_supported_frequencies)
