@@ -180,7 +180,7 @@ test_that("run_eds merges only current blocks without losing overlapping timeste
   )
   parameter_file <- file.path(tmp_dir, "parameters.csv")
   write.csv(parameters, parameter_file, row.names = FALSE)
-  output <- file.path(tmp_dir, "output")
+  output <- file.path(tmp_dir, "eds_output")
   block_dir <- file.path(output, "Temperature", "Block_Level_Data")
   dir.create(block_dir, recursive = TRUE)
   # A stale block must not be selected just because its filename matches the unit.
@@ -229,4 +229,17 @@ test_that("run_eds merges only current blocks without losing overlapping timeste
   results <- read.csv(file.path(output, "eds_time.csv"))
   expect_equal(results$mean_Temperature_01dy, rep(6, 2))
   expect_equal(results$mean_Temperature_all_before, rep(3.5, 2))
+
+  testthat::local_mocked_bindings(
+    eds_get_desktop_dir = function() tmp_dir,
+    .package = "eds"
+  )
+  run_eds(c(-159.9, -157.9), c(20.1, 20.1), c("A", "B"), rep("2020-01-06", 2))
+  expect_equal(read.csv(file.path(output, "eds_time.csv")), results)
+  expect_equal(read.csv(file.path(output, "eds_parameters.csv")), parameters)
+
+  run_eds(c(-159.9, -157.9), c(20.1, 20.1), c("A", "B"), rep("2020-01-06", 2),
+          parameter_file = file.path(output, ".", "eds_parameters.csv"),
+          output_dir = output)
+  expect_equal(read.csv(file.path(output, "eds_time.csv")), results)
 })

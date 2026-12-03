@@ -326,8 +326,14 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   }
 
   parameter_file <- normalizePath(parameter_file, winslash = "/", mustWork = TRUE)
-  destination_path <- file.path(output_dir, "eds_parameters.csv")
-  file.copy(from = parameter_file, to = destination_path, overwrite = TRUE)
+  destination_path <- normalizePath(
+    file.path(output_dir, "eds_parameters.csv"), winslash = "/", mustWork = FALSE
+  )
+  if (parameter_file != destination_path) {
+    if (!file.copy(from = parameter_file, to = destination_path, overwrite = TRUE)) {
+      stop("Unable to copy the parameter file to ", destination_path, call. = FALSE)
+    }
+  }
   eds_path <- output_dir
 
   ParamDF <- readr::read_csv(destination_path, show_col_types = FALSE)

@@ -29,6 +29,11 @@ devtools::install_github("krtanaka/eds")
 
 `run_eds()` requires equally sized `lon`, `lat`, `unit`, and `time` vectors. Supply a parameter CSV with `parameter_file` and choose where generated files are written with `output_dir`.
 
+Both optional arguments can be omitted: output defaults to Desktop/eds_output,
+and an existing `eds_parameters.csv` is searched for in that output folder, the
+working directory, then Desktop. A CSV already in the output folder is used in
+place; otherwise it is copied there. `NULL` does not generate a parameter CSV.
+
 The parameter CSV must contain these columns:
 
 `Dataset`, `Download`, `Frequency`, `URL`, `Dataset_ID`, `Fields`, `Summaries`, and `Mask`.
