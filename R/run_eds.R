@@ -11,9 +11,11 @@
 #' @param buffer Numeric value specifying the buffer distance for spatial operations. Default is 0.25.
 #' @param parameter_file Optional path to an `eds_parameters.csv` file. If omitted, searches output directory, working directory, or Desktop.
 #' @param output_dir Optional output directory for generated files. Defaults to an "eds_output" folder on the Desktop if not specified.
+#' @param num_cores Positive integer limiting concurrent downloads. Defaults to half the detected cores, capped at four. Set to 1 for sequential downloads.
+#' @param download_block_days Positive integer limiting the time span of each time-series download in days. Defaults to 183 (approximately six months).
 #'
 #' @return The function writes merged netCDF files and saves extracted climatological
-#' and time-series data to specified directories. It returns `NULL` invisibly.
+#' and time-series data to the selected output directory. It returns `NULL` invisibly.
 #'
 #' @importFrom raster raster crs<- merge writeRaster as.data.frame shift crs extent rotate
 #' @importFrom sp coordinates
@@ -25,7 +27,8 @@
 #'
 #' @export
 run_eds = function(lon, lat, unit, time, buffer = 0.25,
-                  parameter_file = NULL, output_dir = NULL) {
+                  parameter_file = NULL, output_dir = NULL,
+                  num_cores = NULL, download_block_days = 183L) {
 
   length_no_na = function(x){return(length(x[!is.na(x)]))}
 
@@ -86,8 +89,8 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     file2  <- ncdf4::nc_open(filename2)
 
     # Just for one variable for now
-    mat1 = ncdf4::ncvar_get(file1, variable_name)
-    mat2 = ncdf4::ncvar_get(file2, variable_name)
+    mat1 = ncdf4::ncvar_get(file1, variable_name, collapse_degen = FALSE)
+    mat2 = ncdf4::ncvar_get(file2, variable_name, collapse_degen = FALSE)
 
     #Check for Temporal Overlap, remove any overlapping times from mat2
     t1 = ncdf4::ncvar_get(file1, "time")
@@ -97,7 +100,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
     if(length(tINT) > 0) {
       tINTi = match(tINT, t2)
-      mat2 = mat2[, , -tINTi]
+      mat2 = mat2[, , -tINTi, drop = FALSE]
     }
 
     dat_new = abind::abind(mat1, mat2, along = 3)
@@ -250,8 +253,6 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     return(quantile(x, .95, na.rm = T))
   }
 
-  options(warn = -1)
-
   if (!is.numeric(lon) || !is.numeric(lat)) {
     stop("Invalid input parameters: lon and lat must be numeric vectors.")
   }
@@ -267,6 +268,18 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   unit <- as.character(unit)
   if (!is.numeric(buffer) || length(buffer) != 1 || is.na(buffer) || buffer < 0) {
     stop("buffer must be a single non-negative numeric value.")
+  }
+
+  if (is.null(num_cores)) {
+    detected_cores <- parallel::detectCores()
+    num_cores <- if (is.na(detected_cores)) 1L else min(4L, max(1L, floor(detected_cores / 2)))
+  }
+  for (name in c("num_cores", "download_block_days")) {
+    value <- get(name)
+    if (!is.numeric(value) || length(value) != 1L || !is.finite(value) ||
+        value < 1 || value != floor(value)) {
+      stop(name, " must be a single positive integer.", call. = FALSE)
+    }
   }
 
   required_packages <- c(
@@ -397,12 +410,9 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         next
       }
 
-      num_cores <- min(4, max(1, parallel::detectCores()/2))
-      doParallel::registerDoParallel(cores = num_cores)
-
       indices <- 1:length(uI)
 
-      foreach::foreach(ii = indices, .packages = c("rerddap")) %dopar% {
+      requests <- lapply(indices, function(ii) {
 
         this_unit <- subset(bbox, unit == uI[ii])
 
@@ -419,27 +429,12 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         targetfilename <- file.path(pib_path, paste0(this_unit$unit, "_", thisp$Dataset, ".nc"))
 
-        if (!file.exists(targetfilename)) {
-          tryCatch({
-            thisIP <- rerddap::griddap(
-              datasetx  = thisp$Dataset_ID,
-              url       = thisp$URL,
-              fields    = thisp$Fields,
-              longitude = thislong_vec,
-              latitude  = thislat_vec,  # FIXED
-              fmt       = "nc",
-              store     = rerddap::disk(path = pib_path),
-              callopts  = list(timeout = 60)
-            )
-            file.rename(thisIP$summary$filename, targetfilename)
-            cat(paste0("Spatial unit ", this_unit$unit, " written to disk. ", ii, " of ", length(uI), "\n"))
-          }, error = function(e) {
-            cat(paste0("Error in unit ", this_unit$unit, ": ", e$message, ". Skipping...\n"))
-          })
-        }
-      }
-
-      stopImplicitCluster()
+        list(
+          datasetx = thisp$Dataset_ID, url = thisp$URL, fields = thisp$Fields,
+          longitude = thislong_vec, latitude = thislat_vec, target = targetfilename
+        )
+      })
+      eds_download_requests(requests, num_cores)
 
       cat(paste0("Completed ", thisp$Dataset, ". Check: ", length(uI), " units data present.\n"))
 
@@ -499,7 +494,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         cat(paste0("Processing unit ", this_unit$unit, " (", ii, " of ", length(uI), ")... "))
 
-        testIP <- tryCatch({
+        test_ok <- tryCatch({
           rerddap::griddap(
             datasetx  = thisp$Dataset_ID,
             url       = thisp$URL,
@@ -507,7 +502,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
             time      = c('last', 'last'),
             longitude = thislong_vec,
             latitude  = thislat_vec,
-            store     = rerddap::memory(),
+            read      = FALSE,
             callopts  = list(timeout = 30)
           )
         }, error = function(e) {
@@ -515,20 +510,12 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
           return(NULL)
         })
 
-        if (is.null(testIP)) {
+        if (is.null(test_ok)) {
           cat("One or both longitude values outside data range. Skipping this unit...\n")
           next
         }
 
         NCG = thisinfo$alldata$NC_GLOBAL
-
-        if (thisp$Frequency == "Monthly") timestep = 30.42
-        if (thisp$Frequency == "14day") timestep = 14
-        if (thisp$Frequency == "8day") timestep = 8
-        if (thisp$Frequency == "5day") timestep = 5
-        if (thisp$Frequency == "Weekly") timestep = 7
-        if (thisp$Frequency == "Daily") timestep = 1
-        if (thisp$Frequency == "1hour") timestep = round(1/6, 2)
 
         ts_start_df <- NCG[NCG$attribute_name == "time_coverage_start", c("value"), drop = FALSE]
         ts_start_df$value <- substring(ts_start_df$value, 1, 10)
@@ -553,73 +540,21 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         ts_start <- lubridate::parse_date_time(format(req_start, "%Y-%m-%d"), orders = "ymd", tz = "UTC")
         ts_end <- lubridate::parse_date_time(format(req_end, "%Y-%m-%d"), orders = "ymd", tz = "UTC")
 
-        total_timesteps = round((ts_end - ts_start)/timestep, 0) %>% as.numeric()
-
-        block_step <- timestep * 1000
-
-        Nblocks <- ceiling(as.numeric((ts_end - ts_start) / block_step))
-
-        if (Nblocks %% 1 != 0 || Nblocks < 1) {
-          Nblocks <- max(1, ceiling(Nblocks))
-        }
-
-        block_step <- (ts_end - ts_start) / Nblocks
-
-        num_cores <- min(4, Nblocks, max(1, parallel::detectCores()/2))
-        doParallel::registerDoParallel(cores = num_cores)
-
-        indices <- 1:Nblocks
-        blockI <- 0L
-
-        # Parallel block execution
-        foreach::foreach(blockI = indices, .packages = c("lubridate", "rerddap")) %dopar% {
-
-          this_start = lubridate::floor_date(ts_start + (blockI-1) * block_step, unit = "day")
-          if (blockI > 1) this_start = this_start + lubridate::days(1)
-
-          this_end = lubridate::floor_date(ts_start + ((blockI) * block_step) - timestep, unit = "day")
-          if (this_end > ts_end | blockI == Nblocks) this_end = ts_end
-
-          targetfilename = file.path(pib_path, paste0(this_unit$unit, "_", thisp$Dataset, "_", this_start, "_", this_end, ".nc"))
-
-          this_start_val = as.character(lubridate::floor_date(ts_start + (blockI-1) * block_step, unit = "day"))
-          this_end_val   = as.character(lubridate::floor_date(ts_start + ((blockI) * block_step) - timestep, unit = "day"))
-
-          if (!file.exists(targetfilename)) {
-
-            continue_loop = TRUE
-            retry_count = 0
-
-            while(continue_loop && retry_count < 3) {
-              tryCatch({
-                thisIP = rerddap::griddap(
-                  datasetx  = thisp$Dataset_ID,
-                  url       = thisp$URL,
-                  fields    = c(thisp$Fields),
-                  time      = c(this_start_val, this_end_val),
-                  longitude = thislong_vec,
-                  latitude  = thislat_vec,
-                  fmt       = "nc",
-                  store     = rerddap::disk(path = pib_path),
-                  read      = TRUE,
-                  callopts  = list(timeout = 60)
-                )
-                continue_loop = FALSE
-                file.rename(thisIP$summary$filename, targetfilename)
-
-              }, error = function(e) {
-                retry_count <- retry_count + 1
-                Sys.sleep(2)
-              })
-            }
-
-            if (continue_loop) {
-              cat(paste0("Warning: Failed to download block ", blockI, " for ", this_unit$unit, " after 3 retries.\n"))
-            }
-          }
-        }
-
-        doParallel::stopImplicitCluster()
+        blocks <- eds_time_blocks(ts_start, ts_end, download_block_days)
+        Nblocks <- nrow(blocks)
+        requests <- lapply(seq_len(Nblocks), function(blockI) {
+          this_start <- as.character(blocks$start[blockI])
+          this_end <- as.character(blocks$end[blockI])
+          list(
+            datasetx = thisp$Dataset_ID, url = thisp$URL, fields = thisp$Fields,
+            time = c(this_start, this_end),
+            longitude = thislong_vec, latitude = thislat_vec,
+            target = file.path(pib_path, paste0(
+              this_unit$unit, "_", thisp$Dataset, "_", this_start, "_", this_end, ".nc"
+            ))
+          )
+        })
+        block_files <- unlist(eds_download_requests(requests, num_cores), use.names = FALSE)
 
         cat(paste0("Completed ", thisp$Dataset, ". Check: ", Nblocks, " blocks present for ", this_unit$unit, ". ", ii, " of ", length(uI), " units.\n"))
 
@@ -629,7 +564,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         outfile = file.path(pi_path, paste0(this_unit$unit, "_", thisp$Dataset, "_", lubridate::floor_date(ts_start, unit = "day"), "_", lubridate::floor_date(ts_end, unit = "day"), ".nc"))
 
         if(!file.exists(outfile)){
-          AllBlock = list.files(pib_path, full.names = T, pattern = this_unit$unit)
+          AllBlock = block_files
 
           if(length(AllBlock) > 0) {
             out = merge_times_nc_list(infilenamelist = as.list(AllBlock),
@@ -949,8 +884,6 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   if (length(match_audits) > 0) {
     readr::write_csv(do.call(rbind, match_audits), file.path(eds_path, "eds_match_audit.csv"))
   }
-
-  options(warn = 0)
 
   cat("\nEDS run has been successfully completed.\n")
   cat("climatology output saved to:", file.path(eds_path, "eds_clim.RData"), "\n")

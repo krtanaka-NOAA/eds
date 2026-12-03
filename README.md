@@ -35,6 +35,31 @@ The parameter CSV must contain these columns:
 
 Only rows with `Download` set to `YES` are processed. Supported frequencies are `Climatology`, `Monthly`, `14day`, `8day`, `5day`, `Weekly`, `Daily`, and `1hour`. Non-climatology rows require one or more semicolon-separated summaries: `mean`, `q05`, `q95`, `sd`, `min`, `max`, `median`, or `sum`.
 
+### Download sizing and parallel failures
+
+Downloads are written to disk without loading the gridded values into worker memory.
+Time-series requests span at most `download_block_days = 183` days (approximately
+six months). Adjacent requests share an endpoint to avoid temporal gaps; duplicate
+timestamps are removed during merging.
+
+Use `num_cores = 1` for sequential downloads, or a positive integer to limit
+concurrency (default: half the detected cores, rounded down and capped at four).
+For larger spatial grids, reduce `download_block_days` further. For example:
+
+``` r
+run_eds(lon = df$lon, lat = df$lat, unit = df$island, time = df$date,
+        parameter_file = parameter_file, output_dir = "eds_output_debug",
+        num_cores = 2, download_block_days = 90)
+```
+
+An `unserialize()` connection error during parallel execution can indicate a worker
+terminated, including from memory pressure; it does not by itself establish an
+ERDDAP server change. Failed downloads now stop after three attempts with the
+underlying error rather than merging incomplete blocks. Completed blocks can be
+reused on the next run. Use a fresh output directory when investigating a run that
+may already contain incomplete merged files. Merging and extraction still load
+arrays into memory, so smaller download blocks do not bound memory in those stages.
+
 ## Example
 
 ``` r

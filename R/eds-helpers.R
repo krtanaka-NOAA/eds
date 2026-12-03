@@ -4,6 +4,65 @@ eds_supported_frequencies <- c(
 
 eds_supported_summaries <- c("mean", "q05", "q95", "sd", "min", "max", "median", "sum")
 
+eds_time_blocks <- function(start, end, block_days) {
+  start <- as.Date(start)
+  end <- as.Date(end)
+  boundaries <- unique(c(seq(start, end, by = block_days), end))
+  if (length(boundaries) == 1L) {
+    return(data.frame(start = start, end = end))
+  }
+  # Share endpoints so nearest-grid matching cannot leave gaps between requests.
+  data.frame(start = head(boundaries, -1L), end = tail(boundaries, -1L))
+}
+
+eds_download_nc <- function(request) {
+  target <- request$target
+  if (file.exists(target)) {
+    return(target)
+  }
+  request$target <- NULL
+  args <- c(request, list(
+    fmt = "nc", store = rerddap::disk(path = dirname(target)),
+    read = FALSE, callopts = list(timeout = 60)
+  ))
+  for (attempt in seq_len(3L)) {
+    result <- tryCatch(
+      do.call(rerddap::griddap, args),
+      error = function(e) e
+    )
+    if (!inherits(result, "error")) {
+      if (!file.rename(result$summary$filename, target)) {
+        stop("Unable to move downloaded NetCDF file to ", target, call. = FALSE)
+      }
+      return(target)
+    }
+    if (attempt < 3L) Sys.sleep(2)
+  }
+  stop(
+    "Failed to download ", target, " after 3 attempts: ",
+    conditionMessage(result), call. = FALSE
+  )
+}
+
+eds_download_requests <- function(requests, num_cores) {
+  workers <- min(num_cores, length(requests))
+  if (workers > 1L) {
+    cluster <- parallel::makePSOCKcluster(workers)
+    on.exit({
+      parallel::stopCluster(cluster)
+      foreach::registerDoSEQ()
+    }, add = TRUE)
+    doParallel::registerDoParallel(cluster)
+  } else {
+    foreach::registerDoSEQ()
+  }
+  foreach::foreach(
+    request = requests, .packages = "rerddap", .export = "eds_download_nc"
+  ) %dopar% {
+    eds_download_nc(request)
+  }
+}
+
 eds_validate_parameters <- function(parameters) {
   required_columns <- c("Dataset", "Download", "Frequency", "URL", "Dataset_ID", "Fields", "Summaries", "Mask")
   missing_columns <- setdiff(required_columns, names(parameters))

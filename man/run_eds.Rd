@@ -11,7 +11,9 @@ run_eds(
   time,
   buffer = 0.25,
   parameter_file = NULL,
-  output_dir = NULL
+  output_dir = NULL,
+  num_cores = NULL,
+  download_block_days = 183L
 )
 }
 \arguments{
@@ -28,6 +30,10 @@ run_eds(
 \item{parameter_file}{Optional path to an \code{eds_parameters.csv} file. If omitted, searches output directory, working directory, or Desktop.}
 
 \item{output_dir}{Optional output directory for generated files. Defaults to an "eds_output" folder on the Desktop if not specified.}
+
+\item{num_cores}{Positive integer limiting concurrent downloads. Defaults to half the detected cores, capped at four. Set to 1 for sequential downloads.}
+
+\item{download_block_days}{Positive integer limiting the time span of each time-series download in days. Defaults to 183 (approximately six months).}
 }
 \value{
 The function writes merged netCDF files and saves extracted climatological
