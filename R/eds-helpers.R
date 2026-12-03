@@ -18,36 +18,112 @@ eds_frequency_timestep <- function(frequency) {
   )
 }
 
-eds_validate_parameters <- function(parameters, datasets = NULL) {
-  required_columns <- c("Dataset", "Download", "Frequency", "URL", "Dataset_ID", "Fields", "Summaries", "Mask")
+eds_time_blocks <- function(start, end, block_days) {
+  start <- as.Date(start)
+  end <- as.Date(end)
+  boundaries <- unique(c(seq(start, end, by = block_days), end))
+  if (length(boundaries) == 1L) {
+    return(data.frame(start = start, end = end))
+  }
+  # Share endpoints so nearest-grid matching cannot leave gaps between requests.
+  data.frame(start = head(boundaries, -1L), end = tail(boundaries, -1L))
+}
+
+eds_griddap <- function(args) {
+  if (is.null(args$store)) {
+    probe_dir <- tempfile("eds_probe_")
+    dir.create(probe_dir)
+    on.exit(unlink(probe_dir, recursive = TRUE), add = TRUE)
+    args$store <- rerddap::disk(path = probe_dir)
+  }
+  # rerddap can call quit() on curl failures, so isolate its process lifetime.
+  callr::r(
+    function(args) do.call(rerddap::griddap, args),
+    args = list(args = args), libpath = .libPaths()
+  )
+}
+
+eds_download_nc <- function(request, download = eds_griddap) {
+  target <- request$target
+  if (file.exists(target)) {
+    return(target)
+  }
+  request$target <- NULL
+  download_dir <- tempfile("eds_download_")
+  dir.create(download_dir)
+  on.exit(unlink(download_dir, recursive = TRUE), add = TRUE)
+  staged_file <- tempfile("eds_", tmpdir = dirname(target), fileext = ".nc")
+  on.exit(unlink(staged_file), add = TRUE)
+  for (attempt in seq_len(3L)) {
+    attempt_dir <- file.path(download_dir, as.character(attempt))
+    dir.create(attempt_dir)
+    args <- c(request, list(
+      fmt = "nc", store = rerddap::disk(path = attempt_dir),
+      read = FALSE, callopts = list(timeout = 300)
+    ))
+    result <- tryCatch(
+      download(args),
+      error = function(e) e
+    )
+    if (!inherits(result, "error")) {
+      if (!file.copy(result$summary$filename, staged_file, overwrite = TRUE) ||
+          !file.rename(staged_file, target)) {
+        stop("Unable to copy downloaded NetCDF file to ", target, call. = FALSE)
+      }
+      return(target)
+    }
+    if (attempt < 3L) Sys.sleep(2)
+  }
+  stop(
+    "Failed to download ", target, " after 3 attempts: ",
+    conditionMessage(result),
+    if (!is.null(result$stderr) && nzchar(result$stderr)) paste0("\n", result$stderr),
+    call. = FALSE
+  )
+}
+
+eds_download_requests <- function(requests, num_cores) {
+  workers <- min(num_cores, length(requests))
+  if (workers > 1L) {
+    cluster <- parallel::makePSOCKcluster(workers)
+    on.exit({
+      parallel::stopCluster(cluster)
+      foreach::registerDoSEQ()
+    }, add = TRUE)
+    doParallel::registerDoParallel(cluster)
+  } else {
+    foreach::registerDoSEQ()
+  }
+  foreach::foreach(
+    request = requests, .packages = c("rerddap", "callr"),
+    .export = c("eds_download_nc", "eds_griddap")
+  ) %dopar% {
+    eds_download_nc(request, download = eds_griddap)
+  }
+}
+
+eds_validate_parameters <- function(parameters, datasets) {
+  required_columns <- c("Dataset", "Frequency", "URL", "Dataset_ID", "Fields", "Summaries", "Mask")
   missing_columns <- setdiff(required_columns, names(parameters))
   if (length(missing_columns) > 0) {
     stop("The parameter file is missing required columns: ", paste(missing_columns, collapse = ", "), call. = FALSE)
   }
 
-  parameters$Download <- toupper(trimws(as.character(parameters$Download)))
-  if (any(is.na(parameters$Download)) || any(!parameters$Download %in% c("YES", "NO"))) {
-    stop("Download must contain only YES or NO.", call. = FALSE)
+  if (!is.character(datasets) || length(datasets) == 0 || any(is.na(datasets)) ||
+      any(!nzchar(trimws(datasets)))) {
+    stop("datasets must be a non-empty character vector.", call. = FALSE)
   }
 
-  if (!is.null(datasets)) {
-    if (!is.character(datasets) || length(datasets) == 0 || any(is.na(datasets)) ||
-        any(!nzchar(trimws(datasets)))) {
-      stop("datasets must be a non-empty character vector.", call. = FALSE)
-    }
-    datasets <- unique(trimws(datasets))
-    missing_datasets <- setdiff(datasets, parameters$Dataset)
-    if (length(missing_datasets) > 0) {
-      stop(
-        "The requested dataset(s) are not in the parameter file: ",
-        paste(missing_datasets, collapse = ", "),
-        call. = FALSE
-      )
-    }
-    selected <- parameters[parameters$Dataset %in% datasets, , drop = FALSE]
-  } else {
-    selected <- parameters[parameters$Download == "YES", , drop = FALSE]
+  datasets <- unique(trimws(datasets))
+  missing_datasets <- setdiff(datasets, parameters$Dataset)
+  if (length(missing_datasets) > 0) {
+    stop(
+      "The requested dataset(s) are not in the parameter file: ",
+      paste(missing_datasets, collapse = ", "),
+      call. = FALSE
+    )
   }
+  selected <- parameters[parameters$Dataset %in% datasets, , drop = FALSE]
   if (nrow(selected) == 0) {
     stop("No datasets were selected for processing.", call. = FALSE)
   }

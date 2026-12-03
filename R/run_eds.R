@@ -13,15 +13,17 @@
 #'   omitted, the package's bundled parameter file is used.
 #' @param output_dir Output directory for generated files. Created recursively if
 #'   it does not exist.
-#' @param datasets Optional character vector of dataset names to process. If
-#'   omitted, rows with `Download = YES` are used for backward compatibility.
+#' @param datasets Character vector of dataset names to process. The names must
+#'   match the `Dataset` column in the parameter file.
 #' @param force Logical; if `TRUE`, redownload existing artifacts even when their
 #'   manifest metadata matches. Defaults to `FALSE`.
 #' @param progress Logical; if `TRUE`, display a progress bar while processing
 #'   datasets. Defaults to `TRUE`.
+#' @param num_cores Positive integer limiting concurrent downloads. Defaults to half the detected cores, capped at four. Set to 1 for sequential downloads.
+#' @param download_block_days Positive integer limiting the time span of each time-series download in days. Defaults to 183 (approximately six months).
 #'
 #' @return The function writes merged netCDF files and saves extracted climatological
-#' and time-series data to specified directories. It returns `NULL` invisibly.
+#' and time-series data to the selected output directory. It returns `NULL` invisibly.
 #'
 #' @importFrom raster raster crs<- merge writeRaster as.data.frame shift crs extent rotate
 #' @importFrom sp coordinates
@@ -33,8 +35,9 @@
 #'
 #' @export
 run_eds = function(lon, lat, unit, time, buffer = 0.25,
-                  parameter_file = NULL, output_dir, datasets = NULL,
-                  force = FALSE, progress = TRUE) {
+                  parameter_file = NULL, output_dir = NULL, datasets,
+                  force = FALSE, progress = TRUE,
+                  num_cores = NULL, download_block_days = 183L) {
 
   # Local copies are exported to parallel workers for artifact validation.
   eds_manifest_key <- function(path, root) {
@@ -122,6 +125,9 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     # Just for one variable for now
     mat1 = ncdf4::ncvar_get(file1, variable_name)
     mat2 = ncdf4::ncvar_get(file2, variable_name)
+    # Preserve longitude/latitude/time axes, not singleton depth axes.
+    dim(mat1) = c(file1$dim$longitude$len, file1$dim$latitude$len, file1$dim$time$len)
+    dim(mat2) = c(file2$dim$longitude$len, file2$dim$latitude$len, file2$dim$time$len)
 
     #Check for Temporal Overlap, remove any overlapping times from mat2
     t1 = ncdf4::ncvar_get(file1, "time")
@@ -131,7 +137,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
     if(length(tINT) > 0) {
       tINTi = match(tINT, t2)
-      mat2 = mat2[, , -tINTi]
+      mat2 = mat2[, , -tINTi, drop = FALSE]
     }
 
     dat_new = abind::abind(mat1, mat2, along = 3)
@@ -301,9 +307,26 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     stop("buffer must be a single non-negative numeric value.")
   }
 
+  if (is.null(num_cores)) {
+    detected_cores <- parallel::detectCores()
+    num_cores <- if (is.na(detected_cores)) 1L else min(4L, max(1L, floor(detected_cores / 2)))
+  }
+  for (name in c("num_cores", "download_block_days")) {
+    value <- get(name)
+    if (!is.numeric(value) || length(value) != 1L || !is.finite(value) ||
+        value < 1 || value != floor(value)) {
+      stop(name, " must be a single positive integer.", call. = FALSE)
+    }
+  }
+
+  if (!is.character(datasets) || length(datasets) == 0 || any(is.na(datasets)) ||
+      any(!nzchar(trimws(datasets)))) {
+    stop("datasets must be a non-empty character vector.", call. = FALSE)
+  }
+
   required_packages <- c(
-    "rerddap", "readr", "ncdf4", "raster", "lubridate", "abind", "plyr",
-    "dplyr", "doParallel", "foreach", "sp", "tidyselect"
+    "callr", "rerddap", "readr", "ncdf4", "raster", "lubridate", "abind", "plyr",
+    "dplyr", "doParallel", "foreach", "sp", "magrittr", "tidyselect"
   )
 
   missing_packages <- required_packages[!vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)]
@@ -358,8 +381,14 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   }
 
   parameter_file <- normalizePath(parameter_file, winslash = "/", mustWork = TRUE)
-  destination_path <- file.path(output_dir, "eds_parameters.csv")
-  file.copy(from = parameter_file, to = destination_path, overwrite = TRUE)
+  destination_path <- normalizePath(
+    file.path(output_dir, "eds_parameters.csv"), winslash = "/", mustWork = FALSE
+  )
+  if (parameter_file != destination_path) {
+    if (!file.copy(from = parameter_file, to = destination_path, overwrite = TRUE)) {
+      stop("Unable to copy the parameter file to ", destination_path, call. = FALSE)
+    }
+  }
   eds_path <- output_dir
   manifest_path <- file.path(eds_path, "eds_manifest.json")
   manifest <- eds_read_manifest(manifest_path)
@@ -630,17 +659,17 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         cat(paste0("Processing unit ", this_unit$unit, " (", ii, " of ", length(uI), ")... "))
 
-        testIP <- tryCatch({
-          rerddap::griddap(
+        test_ok <- tryCatch({
+          eds_griddap(list(
             datasetx  = thisp$Dataset_ID,
             url       = thisp$URL,
             fields    = trimws(thisp$Fields),
             time      = c('last', 'last'),
             longitude = thislong_vec,
             latitude  = thislat_vec,
-            store     = rerddap::memory(),
+            read      = FALSE,
             callopts  = list(timeout = 30)
-          )
+          ))
         }, error = function(e) {
           cat("\n", eds_format_erddap_error(
             operation = "time-series request",
@@ -652,7 +681,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
           return(NULL)
         })
 
-        if (is.null(testIP)) {
+        if (is.null(test_ok)) {
           cat("Skipping this spatial unit.\n")
           next
         }
@@ -864,6 +893,28 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         if (!dir.exists(pi_path)) dir.create(pi_path)
 
         outfile = file.path(pi_path, paste0(this_unit$unit, "_", thisp$Dataset, "_", lubridate::floor_date(ts_start, unit = "day"), "_", lubridate::floor_date(ts_end, unit = "day"), ".nc"))
+        if (file.exists(outfile)) {
+          cat("Merged time-series file already exists. Skipping downloads...\n")
+          next
+        }
+
+        blocks <- eds_time_blocks(ts_start, ts_end, download_block_days)
+        Nblocks <- nrow(blocks)
+        requests <- lapply(seq_len(Nblocks), function(blockI) {
+          this_start <- as.character(blocks$start[blockI])
+          this_end <- as.character(blocks$end[blockI])
+          list(
+            datasetx = thisp$Dataset_ID, url = thisp$URL, fields = thisp$Fields,
+            time = c(this_start, this_end),
+            longitude = thislong_vec, latitude = thislat_vec,
+            target = file.path(pib_path, paste0(
+              this_unit$unit, "_", thisp$Dataset, "_", this_start, "_", this_end, ".nc"
+            ))
+          )
+        })
+        block_files <- unlist(eds_download_requests(requests, num_cores), use.names = FALSE)
+
+        cat(paste0("Completed ", thisp$Dataset, ". Check: ", Nblocks, " blocks present for ", this_unit$unit, ". ", ii, " of ", length(uI), " units.\n"))
 
         merged_metadata = list(
           type = "timeseries_merged",
