@@ -15,24 +15,46 @@ eds_time_blocks <- function(start, end, block_days) {
   data.frame(start = head(boundaries, -1L), end = tail(boundaries, -1L))
 }
 
-eds_download_nc <- function(request) {
+eds_griddap <- function(args) {
+  if (is.null(args$store)) {
+    probe_dir <- tempfile("eds_probe_")
+    dir.create(probe_dir)
+    on.exit(unlink(probe_dir, recursive = TRUE), add = TRUE)
+    args$store <- rerddap::disk(path = probe_dir)
+  }
+  # rerddap can call quit() on curl failures, so isolate its process lifetime.
+  callr::r(
+    function(args) do.call(rerddap::griddap, args),
+    args = list(args = args), libpath = .libPaths()
+  )
+}
+
+eds_download_nc <- function(request, download = eds_griddap) {
   target <- request$target
   if (file.exists(target)) {
     return(target)
   }
   request$target <- NULL
-  args <- c(request, list(
-    fmt = "nc", store = rerddap::disk(path = dirname(target)),
-    read = FALSE, callopts = list(timeout = 60)
-  ))
+  download_dir <- tempfile("eds_download_")
+  dir.create(download_dir)
+  on.exit(unlink(download_dir, recursive = TRUE), add = TRUE)
+  staged_file <- tempfile("eds_", tmpdir = dirname(target), fileext = ".nc")
+  on.exit(unlink(staged_file), add = TRUE)
   for (attempt in seq_len(3L)) {
+    attempt_dir <- file.path(download_dir, as.character(attempt))
+    dir.create(attempt_dir)
+    args <- c(request, list(
+      fmt = "nc", store = rerddap::disk(path = attempt_dir),
+      read = FALSE, callopts = list(timeout = 300)
+    ))
     result <- tryCatch(
-      do.call(rerddap::griddap, args),
+      download(args),
       error = function(e) e
     )
     if (!inherits(result, "error")) {
-      if (!file.rename(result$summary$filename, target)) {
-        stop("Unable to move downloaded NetCDF file to ", target, call. = FALSE)
+      if (!file.copy(result$summary$filename, staged_file, overwrite = TRUE) ||
+          !file.rename(staged_file, target)) {
+        stop("Unable to copy downloaded NetCDF file to ", target, call. = FALSE)
       }
       return(target)
     }
@@ -40,7 +62,9 @@ eds_download_nc <- function(request) {
   }
   stop(
     "Failed to download ", target, " after 3 attempts: ",
-    conditionMessage(result), call. = FALSE
+    conditionMessage(result),
+    if (!is.null(result$stderr) && nzchar(result$stderr)) paste0("\n", result$stderr),
+    call. = FALSE
   )
 }
 
@@ -57,9 +81,10 @@ eds_download_requests <- function(requests, num_cores) {
     foreach::registerDoSEQ()
   }
   foreach::foreach(
-    request = requests, .packages = "rerddap", .export = "eds_download_nc"
+    request = requests, .packages = c("rerddap", "callr"),
+    .export = c("eds_download_nc", "eds_griddap")
   ) %dopar% {
-    eds_download_nc(request)
+    eds_download_nc(request, download = eds_griddap)
   }
 }
 

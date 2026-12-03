@@ -100,6 +100,10 @@ test_that("download blocks bound request spans and cover the entire date range",
 })
 
 test_that("NetCDF downloads are disk-only and preserve requested dates", {
+  testthat::local_mocked_bindings(
+    eds_griddap = function(args) do.call(rerddap::griddap, args),
+    .package = "eds"
+  )
   tmp_dir <- tempfile("eds_download_test")
   dir.create(tmp_dir)
   on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
@@ -132,6 +136,10 @@ test_that("NetCDF downloads are disk-only and preserve requested dates", {
 })
 
 test_that("failed downloads retain the underlying error and never report success", {
+  testthat::local_mocked_bindings(
+    eds_griddap = function(args) do.call(rerddap::griddap, args),
+    .package = "eds"
+  )
   calls <- 0L
   testthat::local_mocked_bindings(
     griddap = function(...) {
@@ -163,12 +171,16 @@ test_that("socket workers return paths and are cleaned up on success and failure
   invalid <- list(datasetx = "dataset", target = file.path(tmp_dir, "missing.nc"))
   expect_error(
     eds:::eds_download_requests(list(invalid, invalid), 2L),
-    "after 3 attempts: no dimension arguments passed"
+    "(?s)after 3 attempts:.*no dimension arguments passed", perl = TRUE
   )
   expect_equal(foreach::getDoParWorkers(), 1L)
 })
 
 test_that("run_eds merges only current blocks without losing overlapping timesteps", {
+  testthat::local_mocked_bindings(
+    eds_griddap = function(args) do.call(rerddap::griddap, args),
+    .package = "eds"
+  )
   tmp_dir <- tempfile("eds_merge_test")
   dir.create(tmp_dir)
   on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
@@ -185,6 +197,7 @@ test_that("run_eds merges only current blocks without losing overlapping timeste
   dir.create(block_dir, recursive = TRUE)
   # A stale block must not be selected just because its filename matches the unit.
   file.create(file.path(block_dir, "A_old_block.nc"))
+  block_downloads <- 0L
   testthat::local_mocked_bindings(
     info = function(...) list(alldata = list(
       longitude = data.frame(attribute_name = "actual_range", value = "0,360"),
@@ -199,10 +212,14 @@ test_that("run_eds merges only current blocks without losing overlapping timeste
       dims <- list(longitude_dim, latitude_dim)
       values <- rep(-100, 4)
       if (!is.null(time)) {
+        if (!identical(time, c("last", "last"))) {
+          block_downloads <<- block_downloads + 1L
+        }
         dates <- if (identical(time, c("last", "last"))) {
           as.Date("2020-01-06")
         } else seq(as.Date(time[1]), as.Date(time[2]), by = "day")
-        dims[[3]] <- ncdf4::ncdim_def(
+        dims[[3]] <- ncdf4::ncdim_def("zlev", "m", 0)
+        dims[[4]] <- ncdf4::ncdim_def(
           "time", "seconds since 1970-01-01T00:00:00Z", as.numeric(dates) * 86400
         )
         values <- rep(as.numeric(dates - as.Date("2020-01-01")) + 1, each = 4)
@@ -229,6 +246,7 @@ test_that("run_eds merges only current blocks without losing overlapping timeste
   results <- read.csv(file.path(output, "eds_time.csv"))
   expect_equal(results$mean_Temperature_01dy, rep(6, 2))
   expect_equal(results$mean_Temperature_all_before, rep(3.5, 2))
+  downloads_after_first_run <- block_downloads
 
   testthat::local_mocked_bindings(
     eds_get_desktop_dir = function() tmp_dir,
@@ -237,9 +255,49 @@ test_that("run_eds merges only current blocks without losing overlapping timeste
   run_eds(c(-159.9, -157.9), c(20.1, 20.1), c("A", "B"), rep("2020-01-06", 2))
   expect_equal(read.csv(file.path(output, "eds_time.csv")), results)
   expect_equal(read.csv(file.path(output, "eds_parameters.csv")), parameters)
+  expect_equal(block_downloads, downloads_after_first_run)
 
   run_eds(c(-159.9, -157.9), c(20.1, 20.1), c("A", "B"), rep("2020-01-06", 2),
           parameter_file = file.path(output, ".", "eds_parameters.csv"),
           output_dir = output)
   expect_equal(read.csv(file.path(output, "eds_time.csv")), results)
+
+  write.csv(parameters[2, ], parameter_file, row.names = FALSE)
+  sst_output <- file.path(tmp_dir, "sst_only")
+  run_eds(c(-159.9, -157.9), c(20.1, 20.1), c("A", "B"), rep("2020-01-06", 2),
+          parameter_file = parameter_file, output_dir = sst_output,
+          num_cores = 1L)
+  expect_equal(read.csv(file.path(sst_output, "eds_time.csv")), results)
+  climatology <- new.env()
+  load(file.path(sst_output, "eds_clim.RData"), envir = climatology)
+  expect_false("Bathymetry" %in% names(climatology$df_clim))
+
+  run_eds(c(-159.9, -157.9), c(20.1, 20.1), c("A", "B"), rep("2020-01-06", 2),
+          parameter_file = parameter_file, output_dir = output,
+          num_cores = 1L)
+  load(file.path(output, "eds_clim.RData"), envir = climatology)
+  expect_false("Bathymetry" %in% names(climatology$df_clim))
+})
+
+test_that("abrupt ERDDAP process exits are caught and retries use fresh caches", {
+  run_child <- callr::r
+  caches <- character()
+  testthat::local_mocked_bindings(
+    r = function(func, args, ...) {
+      caches <<- c(caches, args$args$store$path)
+      run_child(function() {
+        cat("Curl transport failure", file = stderr())
+        quit(save = "no", status = 1L)
+      })
+    },
+    .package = "callr"
+  )
+  target <- tempfile(fileext = ".nc")
+  expect_error(
+    eds:::eds_download_nc(list(datasetx = "dataset", target = target)),
+    "(?s)after 3 attempts:.*Curl transport failure", perl = TRUE
+  )
+  expect_length(unique(caches), 3L)
+  expect_false(any(dir.exists(caches)))
+  expect_false(file.exists(target))
 })

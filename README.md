@@ -40,9 +40,15 @@ The parameter CSV must contain these columns:
 
 Only rows with `Download` set to `YES` are processed. Supported frequencies are `Climatology`, `Monthly`, `14day`, `8day`, `5day`, `Weekly`, `Daily`, and `1hour`. Non-climatology rows require one or more semicolon-separated summaries: `mean`, `q05`, `q95`, `sd`, `min`, `max`, `median`, or `sum`.
 
+An SST-only (or other time-series-only) configuration is supported; climatology
+extraction is skipped when no climatology datasets are selected.
+
 ### Download sizing and parallel failures
 
 Downloads are written to disk without loading the gridded values into worker memory.
+ERDDAP download calls run in isolated child R processes because some `rerddap`
+versions terminate R on transport failures. Each retry uses a fresh temporary
+cache, and block downloads have a five-minute timeout.
 Time-series requests span at most `download_block_days = 183` days (approximately
 six months). Adjacent requests share an endpoint to avoid temporal gaps; duplicate
 timestamps are removed during merging.
@@ -61,7 +67,8 @@ An `unserialize()` connection error during parallel execution can indicate a wor
 terminated, including from memory pressure; it does not by itself establish an
 ERDDAP server change. Failed downloads now stop after three attempts with the
 underlying error rather than merging incomplete blocks. Completed blocks can be
-reused on the next run. Use a fresh output directory when investigating a run that
+reused on the next run, as can merged unit files for the same requested date range.
+Use a fresh output directory when investigating a run that
 may already contain incomplete merged files. Merging and extraction still load
 arrays into memory, so smaller download blocks do not bound memory in those stages.
 
@@ -72,11 +79,11 @@ library(eds)
 
 # Configure the target environmental datasets and desired summary metrics
 eds_parameter <- data.frame(
-  Dataset = c("Bathymetry_ETOPO_2022_v1_15s", "Sea_Surface_Temperature_OISST_Monthly"),
+  Dataset = c("Bathymetry_ETOPO_2022_v1_15s", "Sea_Surface_Temperature_OISST_Daily"),
   Download = c("YES", "YES"),
-  Frequency = c("Climatology", "Monthly"),
-  URL = c("https://coastwatch.pfeg.noaa.gov/erddap/", "https://upwell.pfeg.noaa.gov/erddap/"),
-  Dataset_ID = c("ETOPO_2022_v1_15s", "noaa_psl_4af9_4ab0_ab10"),
+  Frequency = c("Climatology", "Daily"),
+  URL = rep("https://coastwatch.pfeg.noaa.gov/erddap/", 2),
+  Dataset_ID = c("ETOPO_2022_v1_15s", "ncdcOisst21Agg_LonPM180"),
   Fields = c("z", "sst"),
   Summaries = c(NA, "mean;q05;q95;sd"),
   Mask = c(FALSE, FALSE)

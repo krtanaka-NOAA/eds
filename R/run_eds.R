@@ -89,8 +89,11 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
     file2  <- ncdf4::nc_open(filename2)
 
     # Just for one variable for now
-    mat1 = ncdf4::ncvar_get(file1, variable_name, collapse_degen = FALSE)
-    mat2 = ncdf4::ncvar_get(file2, variable_name, collapse_degen = FALSE)
+    mat1 = ncdf4::ncvar_get(file1, variable_name)
+    mat2 = ncdf4::ncvar_get(file2, variable_name)
+    # Preserve longitude/latitude/time axes, not singleton depth axes.
+    dim(mat1) = c(file1$dim$longitude$len, file1$dim$latitude$len, file1$dim$time$len)
+    dim(mat2) = c(file2$dim$longitude$len, file2$dim$latitude$len, file2$dim$time$len)
 
     #Check for Temporal Overlap, remove any overlapping times from mat2
     t1 = ncdf4::ncvar_get(file1, "time")
@@ -283,7 +286,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   }
 
   required_packages <- c(
-    "rerddap", "readr", "ncdf4", "raster", "lubridate", "abind", "plyr",
+    "callr", "rerddap", "readr", "ncdf4", "raster", "lubridate", "abind", "plyr",
     "dplyr", "doParallel", "foreach", "sp", "magrittr", "tidyselect"
   )
 
@@ -501,7 +504,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         cat(paste0("Processing unit ", this_unit$unit, " (", ii, " of ", length(uI), ")... "))
 
         test_ok <- tryCatch({
-          rerddap::griddap(
+          eds_griddap(list(
             datasetx  = thisp$Dataset_ID,
             url       = thisp$URL,
             fields    = trimws(thisp$Fields),
@@ -510,14 +513,14 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
             latitude  = thislat_vec,
             read      = FALSE,
             callopts  = list(timeout = 30)
-          )
+          ))
         }, error = function(e) {
-          cat(paste0("\nGRIDDAP ERROR: ", e$message, "\n"))
+          cat(paste0("\nGRIDDAP ERROR: ", conditionMessage(e), "\n"))
           return(NULL)
         })
 
         if (is.null(test_ok)) {
-          cat("One or both longitude values outside data range. Skipping this unit...\n")
+          cat("Unable to retrieve a probe for this unit. Skipping this unit...\n")
           next
         }
 
@@ -546,6 +549,15 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         ts_start <- lubridate::parse_date_time(format(req_start, "%Y-%m-%d"), orders = "ymd", tz = "UTC")
         ts_end <- lubridate::parse_date_time(format(req_end, "%Y-%m-%d"), orders = "ymd", tz = "UTC")
 
+        pi_path = file.path(paramoutpath, "Unit_Level_Data")
+        if (!dir.exists(pi_path)) dir.create(pi_path)
+
+        outfile = file.path(pi_path, paste0(this_unit$unit, "_", thisp$Dataset, "_", lubridate::floor_date(ts_start, unit = "day"), "_", lubridate::floor_date(ts_end, unit = "day"), ".nc"))
+        if (file.exists(outfile)) {
+          cat("Merged time-series file already exists. Skipping downloads...\n")
+          next
+        }
+
         blocks <- eds_time_blocks(ts_start, ts_end, download_block_days)
         Nblocks <- nrow(blocks)
         requests <- lapply(seq_len(Nblocks), function(blockI) {
@@ -563,11 +575,6 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         block_files <- unlist(eds_download_requests(requests, num_cores), use.names = FALSE)
 
         cat(paste0("Completed ", thisp$Dataset, ". Check: ", Nblocks, " blocks present for ", this_unit$unit, ". ", ii, " of ", length(uI), " units.\n"))
-
-        pi_path = file.path(paramoutpath, "Unit_Level_Data")
-        if (!dir.exists(pi_path)) dir.create(pi_path)
-
-        outfile = file.path(pi_path, paste0(this_unit$unit, "_", thisp$Dataset, "_", lubridate::floor_date(ts_start, unit = "day"), "_", lubridate::floor_date(ts_end, unit = "day"), ".nc"))
 
         if(!file.exists(outfile)){
           AllBlock = block_files
@@ -597,10 +604,10 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
   ParamDF <- ParamDF[ParamDF$Download == "YES", , drop = FALSE]
   uP <- unique(ParamDF$Dataset[ParamDF$Frequency == "Climatology"])
 
-  rasterlist <- rasterlist[grep(paste(uP, collapse = "|"), rasterlist)]
+  rasterlist <- rasterlist[basename(rasterlist) %in% paste0(uP, "_all_units.nc")]
   shift = raster::shift
 
-  for (raster_i in 1:length(rasterlist)){
+  for (raster_i in seq_along(rasterlist)){
 
     rasname_full = rasterlist[raster_i]
     rasname_sp = strsplit(rasname_full, "/")[[1]]
