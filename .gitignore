@@ -6,4 +6,5 @@ eds.Rcheck/
 *.tar.gz
 *.pper
 og_repo/
-eds_output/
+eds_outputs/
+

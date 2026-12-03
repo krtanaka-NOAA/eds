@@ -450,7 +450,8 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
       pib_path = file.path(paramoutpath, "Block_Level_Data")
       if (!dir.exists(pib_path)) dir.create(pib_path)
 
-      num_cores <- min(4, max(1, parallel::detectCores()/2))
+      # num_cores <- min(4, max(1, parallel::detectCores()/2))
+        num_cores <- 1
       doParallel::registerDoParallel(cores = num_cores)
 
       indices <- seq_along(uI)
@@ -685,9 +686,10 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
 
         total_timesteps = as.numeric(round((ts_end - ts_start)/timestep, 0))
 
-        block_step <- timestep * 1000
-
-        Nblocks <- ceiling(as.numeric((ts_end - ts_start) / block_step))
+        # Keep time-series requests to at most approximately six months so
+        # that ERDDAP responses remain manageable.
+        block_days <- 183
+        Nblocks <- ceiling(as.numeric(ts_end - ts_start, units = "days") / block_days)
 
         if (Nblocks %% 1 != 0 || Nblocks < 1) {
           Nblocks <- max(1, ceiling(Nblocks))
@@ -696,13 +698,26 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
         block_step <- (ts_end - ts_start) / Nblocks
 
         # Temporary diagnostic setting: run time-series blocks sequentially.
+        # Add back parallel processing after diagnosis:
+        # num_cores <- min(4, max(1, parallel::detectCores()/2))
         num_cores <- 1L
         doParallel::registerDoParallel(cores = num_cores)
 
         indices <- 1:Nblocks
         blockI <- 0L
 
-        # Parallel block execution
+        # Parallel version retained for later:
+        # foreach::foreach(
+        #   blockI = indices,
+        #   .packages = c("lubridate", "rerddap"),
+        #   .export = c(
+        #     "eds_manifest_key",
+        #     "eds_manifest_matches",
+        #     "eds_check_existing_artifact"
+        #   )
+        # ) %dopar% {
+
+        # Sequential diagnostic execution; restore %dopar% above for parallel processing later.
         foreach::foreach(
           blockI = indices,
           .packages = c("lubridate", "rerddap"),
@@ -711,7 +726,7 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
             "eds_manifest_matches",
             "eds_check_existing_artifact"
           )
-        ) %dopar% {
+        ) %do% {
 
           this_start = lubridate::floor_date(ts_start + (blockI-1) * block_step, unit = "day")
           if (blockI > 1) this_start = this_start + lubridate::days(1)
@@ -757,11 +772,20 @@ run_eds = function(lon, lat, unit, time, buffer = 0.25,
                   latitude  = thislat_vec,
                   fmt       = "nc",
                   store     = rerddap::disk(path = pib_path),
-                  read      = TRUE,
-                  callopts  = list(timeout = 60)
+                  # Keep the NetCDF on disk; loading each block into R can
+                  # accumulate memory across the historical downloads.
+                  read      = FALSE,
+                  callopts  = list(timeout = 120)
                 )
+                downloaded_file <- thisIP$summary$filename
+                nc <- ncdf4::nc_open(downloaded_file)
+                ncdf4::nc_close(nc)
+                rm(nc)
                 continue_loop = FALSE
-                file.rename(thisIP$summary$filename, targetfilename)
+                file.rename(downloaded_file, targetfilename)
+                rm(downloaded_file)
+                rm(thisIP)
+                gc()
 
               }, error = function(e) {
                 retry_count <- retry_count + 1
