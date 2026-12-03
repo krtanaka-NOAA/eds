@@ -1,7 +1,6 @@
-testthat::test_that("parameter validation normalizes downloads and accepts valid rows", {
+testthat::test_that("parameter validation accepts a selected dataset", {
   parameters <- data.frame(
     Dataset = "SST",
-    Download = " yes ",
     Frequency = "Daily",
     URL = "https://example.com/erddap/",
     Dataset_ID = "sst_id",
@@ -10,9 +9,8 @@ testthat::test_that("parameter validation normalizes downloads and accepts valid
     Mask = "FALSE"
   )
 
-  validated <- eds:::eds_validate_parameters(parameters)
+  validated <- eds:::eds_validate_parameters(parameters, datasets = "SST")
 
-  testthat::expect_identical(validated$Download, "YES")
   testthat::expect_identical(validated$Dataset_ID, "sst_id")
 })
 
@@ -121,7 +119,7 @@ testthat::test_that("parameter validation rejects unsupported summaries", {
   )
 
   testthat::expect_error(
-    eds:::eds_validate_parameters(parameters),
+    eds:::eds_validate_parameters(parameters, datasets = "SST"),
     "Unsupported summary function"
   )
 })
